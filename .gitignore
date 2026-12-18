@@ -1,0 +1,22 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# Build artifacts and local backups
+build/
+dist/
+*.bak*
+KeyFlows.exe
+ffmpeg.exe
+
+# Releases and local working folders
+release/
+Илья/
+сессии/
+
+# Local/user files
+krasivo-presets.json
+Образцы.png
+qr_*_orange.png

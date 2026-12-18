@@ -1,0 +1,37 @@
+СТОРОННИЕ КОМПОНЕНТЫ KEYFLOWS 3.24.6 / THIRD-PARTY COMPONENTS
+===============================================================
+
+KeyFlows.exe собран PyInstaller и содержит перечисленные ниже компоненты.
+Тексты лицензий лежат в этой папке; исходный код программы — в репозитории
+KeyFlows (все .py, KeyFlows.spec, README, LICENSE, LICENSES).
+
+В сборке есть FFmpeg под GPLv3, поэтому программа в целом распространяется
+на условиях GNU AGPL-3.0 / GPLv3, вместе с исходным кодом.
+Модели MediaPipe и RVM в архив не входят: они скачиваются при первом выборе
+соответствующего способа маски в %LOCALAPPDATA%\СделайКрасиво\models.
+
+Компонент              Версия          Лицензия                 Файл / источник
+---------------------  --------------  -----------------------  ------------------------------
+FFmpeg (ffmpeg.exe)    9.0.2 gyan.dev  GPLv3, сборка            FFmpeg-GPLv3.txt
+                                       --enable-gpl
+                                       исходники: https://ffmpeg.org/download.html
+FFmpeg (ffprobe/)      8.0.1 shared    GPLv3 (та же лицензия)   FFmpeg-GPLv3.txt
+Python                 3.15.2          PSF License              Python-LICENSE.txt
+Tcl/Tk                 9.0             Tcl/Tk (BSD-подобная)    Tcl-Tk-license.terms.txt
+PyInstaller            6.22.3          GPLv2+ с исключением    PyInstaller-COPYING.txt
+NumPy                  2.5.5           BSD-3-Clause и др.       numpy-LICENSE.txt
+OpenCV (opencv-python) 5.1.0.95        Apache-2.0               opencv-LICENSE.txt,
+                                                                opencv-LICENSE-3RD-PARTY.txt
+Pillow                 13.0.0          MIT-CMU                  Pillow-LICENSE.txt
+MediaPipe              1.4.0           Apache-2.0               mediapipe-LICENSE.txt,
+                                                                mediapipe-NOTICE.txt
+pystray                0.19.5          LGPLv3 / GPLv3           pystray-COPYING.LGPL.txt,
+                                                                pystray-COPYING.txt
+sounddevice            0.5.6           MIT                      sounddevice-LICENSE.txt
+soundfile              0.14.0          BSD-3-Clause             soundfile-LICENSE.txt
+tkinterdnd2            0.7.0           MIT                      tkinterdnd2-LICENSE.txt
+
+Тексты лицензий и уведомления сторонних библиотек в составе Python,
+PyInstaller, FFmpeg, OpenCV, MediaPipe, NumPy и других пакетов могут быть
+шире одного файла; основные тексты приложены, дополнительные — в самих
+проектах по ссылкам из строк таблицы.
