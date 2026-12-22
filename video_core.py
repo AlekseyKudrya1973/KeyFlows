@@ -53,7 +53,7 @@ BG_CACHE_VERSION = 5  # менять при смене классификато�
 
 CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 
-VIDEO_EXT = {".mts", ".m2ts", ".m2t", ".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v", ".wmv"}
+VIDEO_EXT = {".mts", ".m2ts", ".m2t", ".mp4", ".mkv", ".mov", ".qt", ".avi", ".webm", ".m4v", ".wmv"}
 MP4_SAFE_V = {"h264", "hevc"}
 MP4_SAFE_A = {"aac", "mp3", "ac3", "eac3", "alac"}
 

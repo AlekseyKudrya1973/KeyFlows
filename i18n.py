@@ -18,6 +18,16 @@ TABLE = {
     "Русский": "Russian",
     "Язык": "Language",
     "Язык:": "Language:",
+    "Автоконвертер": "Auto converter",
+    "Автоконвертер выключен.": "Auto converter is off.",
+    "Автоконвертер выключен — файлы открыты в обычном окне для ручной обработки.":
+        "Auto converter is off — files are open in the main window for manual processing.",
+    "Автоконвертер включён — ярлыки на рабочем столе и в «Отправить» возвращены.":
+        "Auto converter enabled — desktop and Send To shortcuts restored.",
+    "Автоконвертер выключен — ярлыки убраны в резерв.":
+        "Auto converter disabled — shortcuts moved to backup.",
+    "Не удалось изменить ярлыки автоконвертера.":
+        "Could not change auto converter shortcuts.",
     "Программа для конвертации звука и видео. А также подготовки хромакея":
         "A program for converting audio and video. Also for chroma key preparation.",
     "○ свободно": "○ idle",
@@ -28,8 +38,8 @@ TABLE = {
     "Перетащите сюда ваши видео или звуковые файлы — или папку с ними":
         "Drop your video or audio files here — or a folder with them",
     "Перемотка предпросмотра: тяните по полосе": "Preview seek: drag along the bar",
-    "Звук: WAV, FLAC, MP3, M4A, OGG · видео: MP4, MOV, MTS, MKV":
-        "Audio: WAV, FLAC, MP3, M4A, OGG · video: MP4, MOV, MTS, MKV",
+    "Звук: WAV, FLAC, MP3, M4A, OGG · видео: MP4, MOV, QT, MTS, MKV":
+        "Audio: WAV, FLAC, MP3, M4A, OGG · video: MP4, MOV, QT, MTS, MKV",
     # шапки колонок
     "Файл": "File",
     "Длина": "Length",

@@ -136,16 +136,21 @@ class ProgressBar(tk.Canvas):
 class Toggle(tk.Frame):
     """Переключатель как в Clavdius preme: оранжевый — включено."""
 
-    def __init__(self, parent: tk.Misc, text: str, variable: tk.BooleanVar) -> None:
+    def __init__(self, parent: tk.Misc, text: str, variable: tk.BooleanVar,
+                 width: int = 56, height: int = 30, font_size: int = 10) -> None:
         super().__init__(parent, bg=PANEL)
         self.var = variable
         self.enabled = True
-        self.canvas = tk.Canvas(self, width=56, height=30, bg=PANEL, highlightthickness=0,
+        self.switch_width = width
+        self.switch_height = height
+        self.canvas = tk.Canvas(self, width=width, height=height, bg=PANEL,
+                                highlightthickness=0,
                                 cursor="hand2")
         self.canvas.pack(side="left")
-        self.label = tk.Label(self, text=text, bg=PANEL, fg=TEXT, font=("Segoe UI", 10),
+        self.label = tk.Label(self, text=text, bg=PANEL, fg=TEXT,
+                              font=("Segoe UI", font_size),
                               cursor="hand2")
-        self.label.pack(side="left", padx=(8, 0))
+        self.label.pack(side="left", padx=(6 if width < 56 else 8, 0))
         for widget in (self.canvas, self.label):
             widget.bind("<Button-1>", self._toggle)
         self._images: dict[tuple[bool, bool], ImageTk.PhotoImage] = {}
@@ -174,18 +179,20 @@ class Toggle(tk.Frame):
             self._images[key] = image
         c.create_image(0, 0, anchor="nw", image=image)
 
-    @staticmethod
-    def _render(on: bool, enabled: bool) -> ImageTk.PhotoImage:
+    def _render(self, on: bool, enabled: bool) -> ImageTk.PhotoImage:
         scale = 4
-        width, height = 56, 30
+        width, height = self.switch_width, self.switch_height
         color = "#2b3038" if not enabled else (ACCENT if on else BORDER)
         img = Image.new("RGBA", (width * scale, height * scale), (0, 0, 0, 0))
         draw = ImageDraw.Draw(img)
+        radius = height // 2
         draw.rounded_rectangle([0, 0, width * scale - 1, height * scale - 1],
-                               radius=15 * scale, fill=color)
-        x = 30 if on else 4
-        knob = "#ffffff" if enabled else "#5a616b"
-        draw.ellipse([x * scale, 4 * scale, (x + 22) * scale, 26 * scale], fill=knob)
+                               radius=radius * scale, fill=color)
+        knob_size = height - 8
+        x = width - knob_size - 4 if on else 4
+        knob_color = "#ffffff" if enabled else "#5a616b"
+        draw.ellipse([x * scale, 4 * scale, (x + knob_size) * scale,
+                      (height - 4) * scale], fill=knob_color)
         return ImageTk.PhotoImage(img.resize((width, height), Image.LANCZOS))
 
 

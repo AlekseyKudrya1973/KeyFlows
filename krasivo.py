@@ -12,6 +12,7 @@ import json
 import math
 import os
 import queue
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -47,7 +48,7 @@ from audio_details_ui import AudioInfoWindow   # noqa: E402
 
 # Название программы. Кнопка главного действия осталась «Сделай красиво».
 # Версию пишем тремя числами: 3.16.1, 3.17.0 и так далее
-VERSION = "3.24.6"
+VERSION = "3.25.2"
 TITLE = "KeyFlows"
 MUTEX_NAME = "Global\\SdelayKrasivo_SingleInstance_1"
 MASK_MODE_TITLES = {
@@ -145,6 +146,199 @@ FORMATS = {
 }
 STRENGTHS = {"Мягко": 1, "Средне": 2, "Сильно": 3}
 SETTINGS = Path.home() / "AppData" / "Roaming" / "СделайКрасиво" / "settings.json"
+AUTO_DESKTOP_SHORTCUT = "KeyFlows.lnk"
+AUTO_SENDTO_SHORTCUT = "KeyFlows — Автоконвертер.lnk"
+AUTO_SHORTCUT_DESCRIPTION = "KeyFlows — автоконвертация брошенных файлов"
+AUTO_SHORTCUT_SCRIPT = r"""$ErrorActionPreference = 'Stop'
+$exe = $env:KEYFLOWS_EXE
+$desktop = $env:KEYFLOWS_DESKTOP
+$sendto = $env:KEYFLOWS_SENDTO
+$desktopName = $env:KEYFLOWS_DESKTOP_NAME
+$sendtoName = $env:KEYFLOWS_SENDTO_NAME
+$desc = $env:KEYFLOWS_SHORTCUT_DESC
+New-Item -ItemType Directory -Force -Path $desktop | Out-Null
+New-Item -ItemType Directory -Force -Path $sendto | Out-Null
+$shell = New-Object -ComObject WScript.Shell
+$items = @(
+    @{ Folder = $desktop; Name = $desktopName },
+    @{ Folder = $sendto; Name = $sendtoName }
+)
+foreach ($item in $items) {
+    $path = Join-Path -Path $item.Folder -ChildPath $item.Name
+    if (Test-Path -LiteralPath $path) { continue }
+    $lnk = $shell.CreateShortcut($path)
+    $lnk.TargetPath = $exe
+    $lnk.Arguments = '--auto'
+    $lnk.WorkingDirectory = Split-Path -Path $exe -Parent
+    $lnk.IconLocation = "$exe,0"
+    $lnk.Description = $desc
+    $lnk.WindowStyle = 1
+    $lnk.Save()
+}
+"""
+
+
+def auto_converter_enabled() -> bool:
+    """Настройка автоконвертера; без неё первый запуск считается включённым."""
+    try:
+        data = json.loads(SETTINGS.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return True
+    return bool(data.get("auto_enabled", True)) if isinstance(data, dict) else True
+
+
+def auto_desktop_dir() -> Path:
+    override = os.environ.get("KEYFLOWS_DESKTOP_DIR")
+    return Path(override) if override else Path.home() / "Desktop"
+
+
+def auto_sendto_dir() -> Path:
+    override = os.environ.get("KEYFLOWS_SENDTO_DIR")
+    if override:
+        return Path(override)
+    appdata = os.environ.get("APPDATA")
+    base = Path(appdata) if appdata else Path.home() / "AppData" / "Roaming"
+    return base / "Microsoft" / "Windows" / "SendTo"
+
+
+def auto_shortcut_paths(desktop: Path | None = None,
+                        sendto: Path | None = None) -> list[tuple[str, Path]]:
+    desktop = Path(desktop) if desktop is not None else auto_desktop_dir()
+    sendto = Path(sendto) if sendto is not None else auto_sendto_dir()
+    return [("desktop", desktop / AUTO_DESKTOP_SHORTCUT),
+            ("sendto", sendto / AUTO_SENDTO_SHORTCUT)]
+
+
+def auto_shortcut_backup_root() -> Path:
+    return SETTINGS.parent / "shortcuts-disabled"
+
+
+def _auto_shortcut_exe() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable)
+    return Path(__file__).with_name("KeyFlows.exe")
+
+
+def _create_auto_shortcuts(exe: Path, desktop: Path, sendto: Path) -> bool:
+    """Создать недостающие ярлыки через штатный WScript.Shell Windows."""
+    script_name = None
+    try:
+        fd, script_name = tempfile.mkstemp(prefix="keyflows_shortcuts_", suffix=".ps1")
+        os.close(fd)
+        script = Path(script_name)
+        script.write_text(AUTO_SHORTCUT_SCRIPT, encoding="utf-8")
+        env = os.environ.copy()
+        env.update({
+            "KEYFLOWS_EXE": str(Path(exe).resolve()),
+            "KEYFLOWS_DESKTOP": str(desktop),
+            "KEYFLOWS_SENDTO": str(sendto),
+            "KEYFLOWS_DESKTOP_NAME": AUTO_DESKTOP_SHORTCUT,
+            "KEYFLOWS_SENDTO_NAME": AUTO_SENDTO_SHORTCUT,
+            "KEYFLOWS_SHORTCUT_DESC": AUTO_SHORTCUT_DESCRIPTION,
+        })
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        result = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive",
+             "-ExecutionPolicy", "Bypass", "-File", str(script)],
+            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            creationflags=flags, timeout=25, check=False)
+        return result.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+    finally:
+        if script_name is not None:
+            try:
+                Path(script_name).unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def disable_auto_shortcuts(desktop: Path | None = None,
+                           sendto: Path | None = None) -> bool:
+    """Убрать ярлыки автоконвертера, сохранив их в резервной папке."""
+    if os.name != "nt":
+        return False
+    backup_root = auto_shortcut_backup_root()
+    moved: list[tuple[Path, Path]] = []
+    try:
+        for role, source in auto_shortcut_paths(desktop, sendto):
+            if not source.exists():
+                continue
+            if not source.is_file():
+                raise OSError(f"не файл: {source}")
+            backup = backup_root / role / source.name
+            backup.parent.mkdir(parents=True, exist_ok=True)
+            if backup.exists():
+                if backup.read_bytes() == source.read_bytes():
+                    source.unlink()
+                    continue
+                stamp = time.strftime("%Y%m%d-%H%M%S")
+                backup = backup.with_name(f"{backup.stem}.bak-{stamp}{backup.suffix}")
+                index = 2
+                while backup.exists():
+                    backup = backup.with_name(
+                        f"{backup.stem.split('.bak-')[0]}.bak-{stamp}-{index}{backup.suffix}")
+                    index += 1
+            shutil.move(str(source), str(backup))
+            moved.append((source, backup))
+        return True
+    except OSError:
+        for source, backup in reversed(moved):
+            try:
+                if backup.exists() and not source.exists():
+                    shutil.move(str(backup), str(source))
+            except OSError:
+                pass
+        return False
+
+
+def enable_auto_shortcuts(desktop: Path | None = None,
+                          sendto: Path | None = None) -> bool:
+    """Вернуть ярлыки из резерва, а отсутствующие создать заново."""
+    if os.name != "nt":
+        return False
+    backup_root = auto_shortcut_backup_root()
+    paths = auto_shortcut_paths(desktop, sendto)
+    restored: list[tuple[Path, Path]] = []
+    created: list[Path] = []
+    try:
+        for role, target in paths:
+            backup = backup_root / role / target.name
+            if backup.is_file() and not target.exists():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(backup), str(target))
+                restored.append((backup, target))
+        missing = [target for _role, target in paths if not target.is_file()]
+        if missing:
+            exe = _auto_shortcut_exe()
+            if not exe.is_file():
+                raise OSError("нет KeyFlows.exe для ярлыков")
+            desktop_dir = paths[0][1].parent
+            sendto_dir = paths[1][1].parent
+            if not _create_auto_shortcuts(exe, desktop_dir, sendto_dir):
+                raise OSError("PowerShell не создал ярлыки")
+            created = [target for target in missing if target.is_file()]
+            if len(created) != len(missing):
+                raise OSError("ярлыки созданы не все")
+        return all(target.is_file() for _role, target in paths)
+    except (OSError, subprocess.SubprocessError):
+        for target in created:
+            try:
+                target.unlink(missing_ok=True)
+            except OSError:
+                pass
+        for backup, target in reversed(restored):
+            try:
+                if target.exists() and not backup.exists():
+                    backup.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(target), str(backup))
+            except OSError:
+                pass
+        return False
+
+
+def apply_auto_shortcuts(enabled: bool) -> bool:
+    return enable_auto_shortcuts() if enabled else disable_auto_shortcuts()
 
 
 def human_duration(seconds: float) -> str:
@@ -212,6 +406,8 @@ class App(AudioPanelMixin, VideoPanelMixin):
     def __init__(self, background: bool = False,
                  auto_files: list[Path] | None = None) -> None:
         self._background = bool(background)
+        self._auto_pref = auto_converter_enabled()
+        self._auto_sync_guard = False
         self._auto_jobs: list[Path] = [Path(p) for p in (auto_files or [])]
         self._auto_total = 0
         self._auto_index = 0
@@ -242,22 +438,29 @@ class App(AudioPanelMixin, VideoPanelMixin):
         self._preview_box: tuple[float, float, float, float] | None = None
         self.root.title(f"{TITLE} {VERSION}")
         self.root.geometry("1360x960")
-        self.root.minsize(1140, 880)
+        # с вкладками минимальная высота — как у штатного окна: иначе нижний
+        # журнал и строка состояния не помещаются
+        self.root.minsize(1140, 960)
         self.root.configure(bg=BG)
         try:
             self.root.iconbitmap(str(resource_path("icon.ico")))
         except tk.TclError:
             pass
 
-        self.files: list[Path] = []
         self.results: set[Path] = set()      # готовые файлы — их не обрабатываем снова
         self.queue: queue.Queue = queue.Queue()
         self.busy = False
         self.analysing = False
         self.mode = "audio"
-        self.last_out_dir: Path | None = None
+        # У вкладок свои очереди, выбранные файлы и последние результаты.
+        self.files_by_mode: dict[str, list[Path]] = {"audio": [], "video": []}
+        self.files: list[Path] = self.files_by_mode[self.mode]
+        self._rows: dict[Path, tuple[str, str, str]] = {}
+        self._selected_by_mode: dict[str, Path | None] = {"audio": None, "video": None}
+        self._tree_rebuilding = False
+        self._last_results: dict[str, Path | None] = {"audio": None, "video": None}
+        self._last_out_dirs: dict[str, Path | None] = {"audio": None, "video": None}
         self.charts: dict[str, tuple[Path, dict] | None] = {"orig": None, "result": None}
-        self.last_result: Path | None = None
         self.codecs_win: CodecsWindow | None = None
         self.codecs_worker: threading.Thread | None = None
         self.help_win: HelpWindow | None = None
@@ -309,10 +512,21 @@ class App(AudioPanelMixin, VideoPanelMixin):
             except tk.TclError:
                 pass
         self._set_ready(False)
+        if not self._background:
+            self._sync_auto_shortcuts_initial()
+            self.var_auto.trace_add("write", self._on_auto_var_changed)
         for var in (self.var_strength, self.var_eq, self.var_peaknorm):
             var.trace_add("write", lambda *_: self._redraw_analysis())
         if not self._background and len(sys.argv) > 1:
             self.add_files([Path(a) for a in sys.argv[1:] if not a.startswith("-")])
+        if (not self._background and "--auto" in sys.argv
+                and not self._auto_pref):
+            has_files = bool(self.files_by_mode.get("audio")
+                             or self.files_by_mode.get("video"))
+            msg = ("Автоконвертер выключен — файлы открыты в обычном окне "
+                   "для ручной обработки." if has_files else "Автоконвертер выключен.")
+            self.log_line(i18n.translate(msg))
+            self.status.configure(text=i18n.translate(msg))
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         if not self._background:
             atexit.register(self._clean_temp)
@@ -337,6 +551,24 @@ class App(AudioPanelMixin, VideoPanelMixin):
             self._sys_summary = sysinfo.summary()
         except Exception as exc:                       # noqa: BLE001
             self._sys_summary = f"сведения о компьютере не прочитались: {exc}"
+
+    @property
+    def last_result(self) -> Path | None:
+        """Последний готовый файл открытой сейчас вкладки."""
+        return self._last_results.get(getattr(self, "mode", "audio"))
+
+    @last_result.setter
+    def last_result(self, value: Path | None) -> None:
+        self._last_results[getattr(self, "mode", "audio")] = value
+
+    @property
+    def last_out_dir(self) -> Path | None:
+        """Папка последнего результата открытой сейчас вкладки."""
+        return self._last_out_dirs.get(getattr(self, "mode", "audio"))
+
+    @last_out_dir.setter
+    def last_out_dir(self, value: Path | None) -> None:
+        self._last_out_dirs[getattr(self, "mode", "audio")] = value
 
     def _tick_sysinfo(self) -> None:
         if getattr(self, "_background", False):
@@ -435,6 +667,38 @@ class App(AudioPanelMixin, VideoPanelMixin):
             pass
 
     # ---------- автоконвертация (ярлык / «Отправить») ----------
+    def _sync_auto_shortcuts_initial(self) -> None:
+        """При включённом автоконвертере ярлыки есть уже при первом запуске."""
+        enabled = bool(self.var_auto.get())
+        if enabled and all(path.is_file() for _role, path in auto_shortcut_paths()):
+            return
+        if not apply_auto_shortcuts(enabled):
+            self.log_line(i18n.translate(
+                "Не удалось изменить ярлыки автоконвертера."))
+
+    def _on_auto_var_changed(self, *_args) -> None:
+        """Ручной переключатель: сохранить выбор и сразу убрать/вернуть ярлыки."""
+        if getattr(self, "_auto_sync_guard", False):
+            return
+        enabled = bool(self.var_auto.get())
+        if not apply_auto_shortcuts(enabled):
+            self._auto_sync_guard = True
+            try:
+                self.var_auto.set(not enabled)
+            finally:
+                self._auto_sync_guard = False
+            msg = i18n.translate("Не удалось изменить ярлыки автоконвертера.")
+            self.log_line(msg)
+            self.status.configure(text=msg)
+            return
+        self._save_settings()
+        msg = i18n.translate(
+            "Автоконвертер включён — ярлыки на рабочем столе и в «Отправить» возвращены."
+            if enabled else
+            "Автоконвертер выключен — ярлыки убраны в резерв.")
+        self.log_line(msg)
+        self.status.configure(text=msg)
+
     def _auto_start(self) -> None:
         if not self._auto_jobs:
             self.root.after(0, self._auto_exit_now)
@@ -807,11 +1071,11 @@ class App(AudioPanelMixin, VideoPanelMixin):
         self.exitrow = tk.Frame(self.topbar, bg=BG_TOP)
         self.exitrow.pack(side="top", anchor="e", pady=(8, 0))
         self.btn_exit = self._outline_button(self.exitrow, "Выход", self._on_close,
-                                             width=92, height=28)
+                                             width=84, height=28)
         self.btn_exit.master.pack(side="right")
         Tooltip(self.btn_exit, "Сохранить настройки и закрыть программу")
         self.btn_reset = self._outline_button(self.exitrow, "Сброс", self._reset_all,
-                                              width=92, height=28)
+                                              width=84, height=28)
         self.btn_reset.master.pack(side="right", padx=(0, 8))
         Tooltip(self.btn_reset, "Вернуть все настройки к заводским")
 
@@ -846,6 +1110,38 @@ class App(AudioPanelMixin, VideoPanelMixin):
         self._sys_cpu_history: list[float] = []
         self._sys_gpu_history: list[float | None] = []
         self._preview_mask_busy = False
+
+        # Вторая строка шапки: автоконвертер, вкладки, «Сброс», «Выход».
+        # У вкладок свои очереди, настройки, предпросмотр и результаты.
+        self.tabs_bar = tk.Frame(self.exitrow, bg=BG_TOP)
+        self.tabs_bar.pack(side="right", padx=(0, 8))
+        self.tab_buttons: dict[str, tk.Button] = {}
+        for tab_mode, tab_title, tab_tip in (
+                ("audio", "Аудио", "Вкладка «Аудио»: своя очередь, настройки и спектр"),
+                ("video", "Видео", "Вкладка «Видео»: своя очередь, настройки и предпросмотр")):
+            button = tk.Button(
+                self.tabs_bar, text=tab_title,
+                command=lambda m=tab_mode: self._on_tab_click(m),
+                relief="flat", bd=0, padx=12, pady=4,
+                bg=PANEL2, fg=TEXT, activebackground=BORDER, activeforeground=TEXT,
+                font=("Segoe UI", 9, "bold"), cursor="hand2",
+                highlightthickness=0, takefocus=0,
+            )
+            button.pack(side="left", padx=(0, 4))
+            self.tab_buttons[tab_mode] = button
+            Tooltip(button, tab_tip)
+        self.var_auto = tk.BooleanVar(value=bool(self._auto_pref))
+        self.auto_toggle = Toggle(self.exitrow, "Автоконвертер", self.var_auto,
+                                  width=44, height=24, font_size=9)
+        for widget in (self.auto_toggle, self.auto_toggle.canvas,
+                       self.auto_toggle.label):
+            widget.configure(bg=BG_TOP)
+        self.auto_toggle.pack(side="right", padx=(0, 8))
+        auto_tip = ("Автоконвертер: включён — файлы с ярлыка превращаются сразу; "
+                    "выключен — ярлыки убираются, а файлы открываются в обычном окне")
+        Tooltip(self.auto_toggle.canvas, auto_tip)
+        Tooltip(self.auto_toggle.label, auto_tip)
+        self._update_tabs()
 
         # верх: слева широкая зона добавления, справа узкий список файлов
         top = tk.Frame(self.root, bg=BG_TOP)
@@ -1055,6 +1351,7 @@ class App(AudioPanelMixin, VideoPanelMixin):
         self._draw_drop()
         self._tick_sysinfo()
         self._refresh_work_indicator()
+        self._update_tabs()
 
     def _place_centered(self, win: tk.Toplevel, width: int, height: int) -> None:
         """Поставить окно по центру главного."""
@@ -1206,7 +1503,7 @@ class App(AudioPanelMixin, VideoPanelMixin):
                       fill=TEXT, font=("Segoe UI", 12))
         c.create_text(w / 2, h / 2 + 12,
                       text=i18n.translate("Звук: WAV, FLAC, MP3, M4A, OGG · "
-                                          "видео: MP4, MOV, MTS, MKV"),
+                                          "видео: MP4, MOV, QT, MTS, MKV"),
                       fill=MUTED, font=("Segoe UI", 9))
 
     def _update_audio_info_button(self) -> None:
@@ -1298,20 +1595,111 @@ class App(AudioPanelMixin, VideoPanelMixin):
             self._draw_chart()
 
     # ---------- файлы ----------
-    def _set_mode(self, mode: str) -> None:
-        """Показать звуковую панель или видео-панель — целиком, одной рамкой."""
-        if getattr(self, "mode", None) == mode:
+    def _tab_label(self, mode: str) -> str:
+        if getattr(self, "lang", "ru") == "en":
+            return "Audio" if mode == "audio" else "Video"
+        return "Аудио" if mode == "audio" else "Видео"
+
+    def _update_tabs(self) -> None:
+        """Показать активную вкладку и число файлов в очередях."""
+        buttons = getattr(self, "tab_buttons", None)
+        if not buttons:
             return
+        busy = bool(getattr(self, "busy", False))
+        active_mode = getattr(self, "mode", "audio")
+        for mode, button in buttons.items():
+            count = len(self.files_by_mode.get(mode, []))
+            title = self._tab_label(mode)
+            text = f"{title}  {count}" if count else title
+            active = mode == active_mode
+            button.configure(
+                text=text,
+                bg=ACCENT if active else PANEL2,
+                fg="#16181c" if active else TEXT,
+                activebackground=ACCENT_HOVER if active else BORDER,
+                activeforeground="#16181c" if active else TEXT,
+                disabledforeground="#16181c" if active else DIM,
+                font=("Segoe UI", 9, "bold" if active else "normal"),
+                state="disabled" if busy else "normal",
+                cursor="arrow" if busy else "hand2",
+            )
+
+    def _on_tab_click(self, mode: str) -> None:
+        """Ручное переключение вкладки; во время обработки оно заблокировано."""
+        if mode not in ("audio", "video"):
+            return
+        if getattr(self, "busy", False):
+            self.status.configure(text=i18n.translate("Идёт работа — вкладки пока недоступны"))
+            return
+        if mode == getattr(self, "mode", None):
+            self._update_tabs()
+            return
+        self._set_mode(mode)
+
+    def _refresh_queue_view(self, mode: str) -> None:
+        """Перерисовать общий список под очередь выбранной вкладки."""
+        if not hasattr(self, "tree"):
+            return
+        self._tree_rebuilding = True
+        try:
+            self.tree.delete(*self.tree.get_children())
+            for path in self.files_by_mode.get(mode, []):
+                meta = self._rows.get(path) or (path.name, "", "готов")
+                try:
+                    self.tree.insert("", "end", iid=str(path), values=meta)
+                except tk.TclError:
+                    pass
+            selected = self._selected_by_mode.get(mode)
+            if selected in self.files_by_mode.get(mode, []):
+                iid = str(selected)
+                self.tree.selection_set(iid)
+                self.tree.focus(iid)
+                self.tree.see(iid)
+        finally:
+            self._tree_rebuilding = False
+
+    def _set_mode(self, mode: str, *, force: bool = False) -> None:
+        """Открыть вкладку «Аудио» или «Видео» — целиком, со своей очередью."""
+        if mode not in ("audio", "video"):
+            return
+        if getattr(self, "busy", False) and getattr(self, "mode", mode) != mode:
+            return
+        if getattr(self, "mode", None) == mode and not force:
+            self._update_tabs()
+            return
+        previous = getattr(self, "mode", None)
+        if previous == "video" and mode != "video":
+            self._stop_preview_playback(refresh=False)
+        elif previous == "audio" and mode != "audio" and hasattr(self, "player"):
+            self._stop_play()
         self.mode = mode
         if mode == "video":
             self.audio_board.grid_remove()
             self.video_board.grid()
-            self._update_video_plan()
         else:
-            self._stop_preview_playback(refresh=False)
             self.video_board.grid_remove()
             self.audio_board.grid()
+        self.files = self.files_by_mode[mode]
+        self._refresh_queue_view(mode)
+        self._set_ready(bool(self.files))
+        self._update_tabs()
+        if mode == "video":
+            self._update_video_plan()
+        else:
+            self._update_audio_info_button()
             self._redraw_analysis()
+            chosen = self._selected_by_mode.get("audio")
+            if (chosen in self.files and not getattr(self, "analysing", False)
+                    and not getattr(self, "busy", False)):
+                orig = self.charts.get("orig")
+                if not (orig and orig[0] == chosen):
+                    self._start_analysis(chosen)
+        if not getattr(self, "busy", False):
+            if self.files:
+                self.status.configure(text=f"Файлов в очереди: {len(self.files)}")
+            else:
+                self.status.configure(
+                    text="Список пуст — перетащите файл или нажмите на рамку")
 
     def _on_video_preset(self) -> None:
         preset = self.var_vpreset.get()
@@ -2802,6 +3190,11 @@ class App(AudioPanelMixin, VideoPanelMixin):
         self._update_video_plan()
         self._redraw_analysis()
         self._refresh_preview_soon()
+        if not self.var_auto.get():
+            self.var_auto.set(True)
+        elif not apply_auto_shortcuts(True):
+            self.log_line(i18n.translate(
+                "Не удалось изменить ярлыки автоконвертера."))
         self.log_line("Настройки сброшены к заводским.")
 
     def _toggle_mask_edit(self) -> None:
@@ -3805,12 +4198,13 @@ class App(AudioPanelMixin, VideoPanelMixin):
             self._schedule_preview()
 
     def choose_files(self) -> None:
+        audio_globs = " ".join("*" + ext for ext in sorted(core.AUDIO_EXT))
+        video_globs = " ".join("*" + ext for ext in sorted(core.VIDEO_EXT))
         paths = filedialog.askopenfilenames(
             title="Выберите файлы",
-            filetypes=[("Звук и видео", "*.wav *.flac *.mp3 *.m4a *.ogg *.opus *.aiff *.aif "
-                                        "*.mp4 *.mkv *.mov *.mts *.m2ts *.avi *.webm"),
-                       ("Звук", "*.wav *.flac *.mp3 *.m4a *.ogg *.opus *.aiff *.aif"),
-                       ("Видео", "*.mp4 *.mkv *.mov *.mts *.m2ts *.avi *.webm"),
+            filetypes=[("Звук и видео", audio_globs + " " + video_globs),
+                       ("Звук", audio_globs),
+                       ("Видео", video_globs),
                        ("Все файлы", "*.*")])
         if paths:
             self.add_files([Path(p) for p in paths])
@@ -3819,6 +4213,9 @@ class App(AudioPanelMixin, VideoPanelMixin):
         self.add_files([Path(p) for p in self.root.tk.splitlist(event.data)])
 
     def add_files(self, paths: list[Path]) -> None:
+        if getattr(self, "busy", False):
+            self.log_line("Идёт работа — новые файлы пока не добавляю.")
+            return
         expanded: list[Path] = []
         for p in paths:
             if p.is_dir():
@@ -3827,57 +4224,64 @@ class App(AudioPanelMixin, VideoPanelMixin):
             else:
                 expanded.append(p)
         added: list[Path] = []
+        added_by_mode: dict[str, list[Path]] = {"audio": [], "video": []}
         for p in expanded:
-            if p in self.files:
-                continue
-            self.files.append(p)
-            added.append(p)
             kind = core.kind_of(p)
-            kind_text = {"audio": "звук", "video": "видео", "unknown": "?"}[kind]
+            if kind not in added_by_mode:
+                self.log_line(f"{p.name}: тип файла не поддерживается")
+                continue
+            bucket = self.files_by_mode[kind]
+            if p in bucket:
+                continue
+            bucket.append(p)
+            added.append(p)
+            added_by_mode[kind].append(p)
             if kind == "video":
                 try:
                     vinfo = vcore.probe_video(p)
                 except Exception as exc:                  # noqa: BLE001
                     self.log_line(f"{p.name}: не читается ({exc})")
+                    bucket.remove(p)
+                    added.remove(p)
+                    added_by_mode[kind].remove(p)
                     continue
-                detail = (f"{vinfo['width']}×{vinfo['height']} · "
-                          f"{vinfo['fps']:.0f} к/с · {vinfo['vcodec']}")
                 duration = vinfo["duration"]
             else:
                 try:
                     info = core.probe(p)
                 except Exception as exc:                  # noqa: BLE001
                     self.log_line(f"{p.name}: не читается ({exc})")
+                    bucket.remove(p)
+                    added.remove(p)
+                    added_by_mode[kind].remove(p)
                     continue
-                detail = (f"{info['sample_rate'] / 1000:.1f} кГц · "
-                          f"{'моно' if info['channels'] == 1 else 'стерео'}")
                 duration = info["duration"]
-            status = "готов"
-            self.tree.insert("", "end", iid=str(p),
-                             values=(p.name, human_duration(duration), status))
+            self._rows[p] = (p.name, human_duration(duration), "готов")
         if added:
             self._hide_steps()
-            self.status.configure(text=f"Файлов в очереди: {len(self.files)}")
-            last_audio = [f for f in added if core.kind_of(f) == "audio"]
-            last_video = [f for f in added if core.kind_of(f) == "video"]
-            self._set_ready(True)
-            self._set_mode("video" if last_video else "audio")
-            if last_audio and not last_video:
-                self._start_analysis(last_audio[-1])
+            for kind, items in added_by_mode.items():
+                if items:
+                    self._selected_by_mode[kind] = items[-1]
+            # Вкладка выбирает тип сама; при броске файла другого типа
+            # открываем подходящую вкладку, чтобы файл не потерялся.
+            target_mode = core.kind_of(added[-1])
+            if target_mode not in self.files_by_mode:
+                target_mode = self.mode
+            self._set_mode(target_mode, force=True)
 
     def _selected_file(self) -> None:
+        if getattr(self, "_tree_rebuilding", False):
+            return
         selected = self.tree.selection()
         if getattr(self, "btn_remove", None) is not None:
             self.btn_remove.configure(
                 state="normal" if selected and not self.busy else "disabled")
         if selected:
             chosen = Path(selected[0])
-            self._set_mode("video" if core.kind_of(chosen) == "video" else "audio")
+            self._selected_by_mode[self.mode] = chosen
             if core.kind_of(chosen) == "audio":
                 self._start_analysis(chosen)
             else:
-                # Даже если видеорежим уже открыт, выбранный файл мог смениться:
-                # без этого предпросмотр оставался от последнего добавленного.
                 self._update_video_plan()
             self._update_audio_info_button()
 
@@ -3898,34 +4302,46 @@ class App(AudioPanelMixin, VideoPanelMixin):
                 self.files.remove(path)
             self.results.discard(path)
             self._cuts.pop(path, None)
+            self._rows.pop(path, None)
+            if self._selected_by_mode.get(self.mode) == path:
+                self._selected_by_mode[self.mode] = None
             try:
                 self.tree.delete(iid)
             except tk.TclError:
                 pass
         self.log_line("Убрано из списка: " + ", ".join(removed))
         self.btn_remove.configure(state="disabled")
+        self._update_tabs()
         if self.files:
             self.status.configure(text=f"Файлов в очереди: {len(self.files)}")
             last = self.tree.get_children()[-1]
-            self.tree.selection_set(last)
+            self._selected_by_mode[self.mode] = Path(last)
+            self._refresh_queue_view(self.mode)
+            self._set_ready(True)
+            self._update_tabs()
             self._selected_file()
             return
-        # список опустел — снова доступна только зона перетаскивания
-        self._stop_preview_playback(refresh=False)
-        self._preview_src = None
-        self._marker1 = None
-        self._marker2 = None
+        # Опустела только очередь этой вкладки; вторая остаётся как была.
+        if self.mode == "video":
+            self._stop_preview_playback(refresh=False)
+            self._preview_src = None
+            self._marker1 = None
+            self._marker2 = None
+            self.live_label.configure(text="")
+            self._set_video_summary(
+                "Видео не выбрано",
+                "Перетащите видеофайл — покажу параметры и план сжатия.")
+            self._update_preview_cut_display()
+            self._update_preview_controls()
+        else:
+            if hasattr(self, "player"):
+                self._stop_play()
+            self.eq_hint.configure(text="")
+            self.charts = {"orig": None, "result": None}
         self._set_ready(False)
         self.status.configure(text="Список пуст — перетащите файл или нажмите на рамку")
-        self.live_label.configure(text="")
-        self.eq_hint.configure(text="")
         self._hide_steps()
-        self._set_video_summary(
-            "Видео не выбрано",
-            "Перетащите видеофайл — покажу параметры и план сжатия.")
-        self._update_preview_cut_display()
-        self._update_preview_controls()
-        self.charts = {"orig": None, "result": None}
+        self._update_tabs()
 
     # ---------- анализ ----------
     def analyse_selected(self) -> None:
@@ -4168,17 +4584,25 @@ class App(AudioPanelMixin, VideoPanelMixin):
         """Готовый файл сразу появляется в списке отдельной строкой."""
         if not path.exists():
             return
-        self.results.add(path)
-        if path in self.files:
+        kind = core.kind_of(path)
+        bucket = self.files_by_mode.get(kind)
+        if bucket is None:
             return
-        self.files.append(path)
+        self.results.add(path)
+        if path in bucket:
+            return
+        bucket.append(path)
         try:
             duration = float(core.probe(path).get("duration") or 0)
-            self.tree.insert("", "end", iid=str(path),
-                             values=(path.name, human_duration(duration), "готово"))
+            self._rows[path] = (path.name, human_duration(duration), "готово")
+            if kind == self.mode:
+                self.tree.insert("", "end", iid=str(path), values=self._rows[path])
         except (tk.TclError, OSError, ValueError):
+            self._update_tabs()
             return
-        self.status.configure(text=f"Файлов в очереди: {len(self.files)}")
+        if kind == self.mode:
+            self.status.configure(text=f"Файлов в очереди: {len(self.files)}")
+        self._update_tabs()
 
     def _result_for(self, src: Path) -> Path | None:
         """Последний готовый файл рядом с исходником — «имя (N).ext»."""
@@ -4398,6 +4822,7 @@ class App(AudioPanelMixin, VideoPanelMixin):
                 # общее
                 "lang": self.var_lang.get(),
                 "mode": getattr(self, "mode", "audio"),
+                "auto_enabled": bool(self.var_auto.get()),
                 "geometry": (None if self.root.state() == "zoomed"
                              else self.root.geometry()),
                 # видео
@@ -4558,6 +4983,8 @@ class App(AudioPanelMixin, VideoPanelMixin):
         self._stop_preview_playback(refresh=False)
         self._save_settings()
         self.busy = True
+        self._job_mode = self.mode
+        self._update_tabs()
         self._refresh_work_indicator()
         if hasattr(self, "preview_seek"):
             self.preview_seek.set_enabled(False)
@@ -4759,7 +5186,8 @@ class App(AudioPanelMixin, VideoPanelMixin):
                 elif kind == "analysis_done":
                     src, data, role = payload
                     self.analysing = False
-                    if src not in self.files:      # файл успели убрать из списка
+                    if src not in self.files_by_mode.get("audio", []):
+                        # файл успели убрать из аудио-очереди
                         continue
                     self.analysis_bar.set(100 if data else 0)
                     if data:
@@ -4771,17 +5199,23 @@ class App(AudioPanelMixin, VideoPanelMixin):
                             self.eq.set_levels(levels)
                             self.eq_hint.configure(
                                 text="после обработки" if role == "result" else "до обработки")
-                    self.status.configure(
+                    if getattr(self, "mode", "") == "audio":
+                        self.status.configure(
                             text=(f"Готово: {src.name} — оранжевая кривая, как стало" if role == "result"
                                   else f"Анализ готов: {src.name}"))
+                    else:
+                        self._refresh_work_indicator()
                     if data:
                         self.draw_spectrogram(src, "вход")
-                    else:
+                    elif getattr(self, "mode", "") == "audio":
                         self.status.configure(text=f"Не удалось разобрать: {src.name}")
                 elif kind == "done":
                     src, rep, file_kind = payload
                     self.last_result = rep["result"]
                     self.btn_open.configure(state="normal")
+                    if src in self._rows:
+                        row_name, row_dur, _ = self._rows[src]
+                        self._rows[src] = (row_name, row_dur, "готово")
                     try:
                         self.tree.set(str(src), "status", "готово")
                     except tk.TclError:
@@ -4833,6 +5267,9 @@ class App(AudioPanelMixin, VideoPanelMixin):
                 elif kind == "error":
                     src, msg = payload
                     self._job_errors = getattr(self, "_job_errors", 0) + 1
+                    if src in self._rows:
+                        row_name, row_dur, _ = self._rows[src]
+                        self._rows[src] = (row_name, row_dur, "ошибка")
                     try:
                         self.tree.set(str(src), "status", "ошибка")
                     except tk.TclError:
@@ -4844,6 +5281,7 @@ class App(AudioPanelMixin, VideoPanelMixin):
                     self._stopped = True
                 elif kind == "finish":
                     self.busy = False
+                    self._update_tabs()
                     # «Стоп», нажатый между концом рабочего потока и этим сообщением,
                     # снова поднял общий флаг — снять его здесь, в потоке окна,
                     # до анализа результата и до разблокировки предпросмотра
@@ -5132,10 +5570,18 @@ HELP_TEXT = """\
 
 KeyFlows обрабатывает звук и видео: из «как записалось» делает
 «как для подкаста». Главное действие — кнопка «Сделай красиво».
+Вверху справа, рядом со «Сброс» и «Выход», — две вкладки: «Аудио» и «Видео».
+Вкладка задаёт рабочее место: у каждой свой список файлов, свои настройки
+и результаты. Рядом — переключатель «Автоконвертер».
 Всё считается на этом компьютере: интернет не нужен, ничего никуда
 не отправляется и не устанавливается. Единственное исключение — кнопки
 «Проверить обновление» и «Обновить ffmpeg» в окне «Кодеки…»,
 и только по нажатию.
+
+Видео принимается в MP4, MOV, QuickTime QT, MKV, AVI, WebM, M4V, WMV,
+MPG/MPEG, TS/MTS/M2TS/M2T, MXF и 3GP. Файл .qt переименовывать не нужно:
+он читается как QuickTime-контейнер. Результат так же ложится рядом
+с исходником; исходный .qt не меняется.
 
 Вверху окна, слева от «Язык», — сведения о компьютере, мини-графики за
 последние две минуты и загрузка: «ЦП 12%» оранжевым, «ГП 30%» синим. Под названием KeyFlows
@@ -5151,18 +5597,24 @@ KeyFlows обрабатывает звук и видео: из «как запи
 
 КАК ПОЛЬЗОВАТЬСЯ
 
-1. Перетащите файл или папку в окно программы — или нажмите на рамку
-   и выберите файлы. Видео программа узнаёт сама и переключает окно
-   в режим «Видео»: появляются кадр-предпросмотр и план сжатия.
-2. Слева — «Что сделать», в середине — настройки, справа — анализ
+1. Вверху справа выберите вкладку «Аудио» или «Видео». Щелчок по вкладке
+   переключает только рабочее место — очереди и настройки не теряются.
+2. Перетащите файл или папку в окно программы — или нажмите на рамку
+   и выберите файлы. Файл попадёт в очередь своей вкладки. Если открыта
+   другая вкладка, окно само откроет подходящую: для видео появятся
+   кадр-предпросмотр и план сжатия, для звука — спектр.
+3. Слева — «Что сделать», в середине — настройки, справа — анализ
    или предпросмотр кадра с полосой перемотки и двумя строками описания.
-3. Нажмите «Сделай красиво». Пока идёт работа, кнопка красная
+4. Нажмите «Сделай красиво». Обработается только очередь открытой вкладки.
+   Пока идёт работа, вкладки недоступны, а кнопка красная
    «Остановить»: нажатие останавливает обработку, уже сделанное остаётся.
-4. Готовый файл ляжет рядом с исходником, «Открыть папку» покажет место,
+5. Готовый файл ляжет рядом с исходником, «Открыть папку» покажет место,
    журнал внизу расскажет, что сделано.
 
 Файлов можно перетащить сразу много — программа обработает их по очереди.
-Звук и видео можно смешивать: каждому файлу достанется своя обработка.
+Звук и видео можно смешивать: каждый файл попадёт в очередь своей вкладки.
+Очереди, выбранные файлы и настройки у «Аудио» и «Видео» разные; на вкладках
+видно число файлов в очереди. Переключение вкладки не запускает обработку.
 
 Файл, который уже не нужен, уберите из списка: выберите его и нажмите
 «Убрать из списка» (или клавишу Delete). Сам файл на диске остаётся целым —
@@ -5413,6 +5865,15 @@ avg_frame_rate/r_frame_rate и признаку чересстрочности; 
 
 АВТОКОНВЕРТЕР — ФАЙЛ НА ЯРЛЫК
 
+Переключатель «Автоконвертер» — вверху справа, слева от вкладок.
+Оранжевый — включён, серый — выключен. При первом запуске он включён.
+Включённый автоконвертер держит на рабочем столе и в «Отправить» ярлыки
+«KeyFlows — Автоконвертер». Выключили — ярлыки убираются в резервную папку
+в настройках программы. Бросок файла на такой ярлык при выключенном
+переключателе не запускает скрытую обработку: файл открывается в обычном
+окне KeyFlows с сообщением, что автоконвертер выключен, и его можно
+обработать вручную. Включили — ярлыки возвращаются из резерва.
+
 На рабочем столе и в меню «Отправить» есть ярлык «KeyFlows — Автоконвертер».
 Перетащите на него звуковой или видеофайл — программа запустится без окна
 и обработает файл по сохранённым настройкам. Звук — по настройкам звука,
@@ -5494,7 +5955,8 @@ avg_frame_rate/r_frame_rate и признаку чересстрочности; 
 • Язык (Русский / English) — сверху справа. Настройки и пресеты
   запоминаются до следующего запуска.
 • Обычный запуск — одно окно: второй запуск поднимает уже открытое.
-  Автоконвертер с ярлыка работает отдельной скрытой копией и окна не показывает.
+  Автоконвертер с ярлыка (когда переключатель включён) работает отдельной
+  скрытой копией и окна не показывает.
 • Подсказка появляется, если задержать мышь на любом элементе управления:
   кнопке, ползунке, списке, переключателе или строке файла.
 
@@ -5505,7 +5967,7 @@ avg_frame_rate/r_frame_rate и признаку чересстрочности; 
 Программирование — AI DeepSeek (агент lead).
 Собрано на Python: tkinter, Pillow, OpenCV, NumPy, MediaPipe, ffmpeg внутри exe.
 
-Версия %VERSION% · 18.12.2026
+Версия %VERSION% · 22.12.2026
 """.replace("%VERSION%", VERSION)
 
 # заголовки разделов справки — их подсвечиваем оранжевым
@@ -5735,10 +6197,17 @@ if __name__ == "__main__":
         (Path(tempfile.gettempdir()) / "krasivo-selftest.txt").write_text(text + "\n", encoding="utf-8")
         sys.exit(0 if ok else 1)
     auto_files = auto_files_from_args(sys.argv)
-    if auto_files:
+    auto_requested = "--auto" in sys.argv
+    auto_on = auto_converter_enabled()
+    if auto_files and auto_on:
         # Автоконвертер не показывает окно и не конфликтует с открытым KeyFlows:
         # он работает отдельной скрытой копией.
         App(background=True, auto_files=auto_files).run()
+        sys.exit(0)
+    if auto_requested and not auto_on:
+        # Выключенный автоконвертер не конвертирует тайно: файлы из --auto
+        # открываются в обычном окне, чтобы их можно было обработать вручную.
+        App().run()
         sys.exit(0)
     if already_running():
         sys.exit(0)
