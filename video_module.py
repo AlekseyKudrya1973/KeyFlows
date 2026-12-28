@@ -14,6 +14,7 @@ import tkinter as tk
 from tkinter import ttk
 
 import video_core as vcore
+import color_grade as cgrade
 from ui_theme import *      # noqa: F401,F403
 from ui_widgets import *    # noqa: F401,F403
 
@@ -429,7 +430,9 @@ class VideoPanelMixin:
         self.slider_widgets: dict[str, tk.Scale] = {}
         self.slider_spins: dict[str, tk.Spinbox] = {}
         self.slider_vars: dict[str, tk.StringVar] = {}
-        for key, title in pairs[5:]:
+        for key, title in pairs:
+            if key not in cgrade.CHANNEL_GROUP:
+                continue
             line = tk.Frame(self.video_middle, bg=PANEL)
             line.pack(fill="x", pady=(0, 2))
             label = tk.Label(line, text=f"{title}:", bg=PANEL, fg=MUTED,
@@ -477,43 +480,77 @@ class VideoPanelMixin:
         self.mask_sliders["feather"].set(25)
         self._on_mask_slider("feather", refresh=False)
 
-        # ---------- колонка 3: настройки изображения ----------
+        # ---------- колонка 3: цвет и свет ----------
         self.enhance_frame = tk.Frame(board, bg=PANEL)
         self.enhance_frame.grid(row=0, column=2, rowspan=2, sticky="nsew", padx=(0, 18))
         ehead = tk.Frame(self.enhance_frame, bg=PANEL)
         ehead.pack(fill="x")
-        tk.Label(ehead, text="Настройки изображения", bg=PANEL, fg=ACCENT,
+        tk.Label(ehead, text="Цвет и свет", bg=PANEL, fg=ACCENT,
                  font=("Segoe UI", 10, "bold")).pack(side="left")
         sliders = tk.Frame(self.enhance_frame, bg=PANEL)
-        sliders.pack(fill="x", pady=(6, 0))
-        for key, title in pairs[:5]:
-            box = tk.Frame(sliders, bg=PANEL)
-            box.pack(fill="x", pady=(0, 8))
-            head = tk.Frame(box, bg=PANEL)
-            head.pack(fill="x")
-            label = tk.Label(head, text=f"{title}:", bg=PANEL, fg=MUTED,
-                             font=("Segoe UI", 8), anchor="w")
-            label.pack(side="left")
-            var = tk.StringVar(value="0")
-            spin = tk.Spinbox(
-                head, from_=-100, to=100, increment=1, width=4, textvariable=var,
-                bg=PANEL2, fg=TEXT, buttonbackground=PANEL2, insertbackground=TEXT,
-                relief="flat", bd=0, font=("Segoe UI", 8), state="disabled",
-                disabledbackground=PANEL2, disabledforeground=MUTED, justify="center",
-                command=lambda k=key: self._on_spin(k))
-            spin.pack(side="right", padx=(4, 0))
-            spin.bind("<Return>", lambda _e, k=key: self._on_spin(k))
-            spin.bind("<FocusOut>", lambda _e, k=key: self._on_spin(k))
-            Tooltip(spin, f"{title}: точное значение, −100…+100")
-            slider = Slider(box, width=80, command=lambda _v, k=key: self._on_slider(k))
-            slider.pack(fill="x", pady=(2, 0))
-            self.slider_labels[key] = label
-            self.slider_widgets[key] = slider
-            self.slider_vars[key] = var
-            self.slider_spins[key] = spin
-            Tooltip(slider, f"{title}: −100…+100, 0 — как записано")
+        sliders.pack(fill="x", pady=(4, 0))
+        # Баланс белого: глаз-пипетка берёт нейтральную точку на кадре и
+        # подбирает множители каналов. Температуру и оттенок можно крутить
+        # поверх этого — как в привычных цветокорректорах.
+        wb_row = tk.Frame(sliders, bg=PANEL)
+        wb_row.pack(fill="x", pady=(0, 6))
+        tk.Label(wb_row, text="Баланс белого", bg=PANEL, fg=TEXT,
+                 font=("Segoe UI", 8)).pack(side="left")
+        self.btn_wb_reset = tk.Button(
+            wb_row, text="Сброс", relief="flat", bd=0, bg=PANEL, fg=MUTED,
+            activebackground=BORDER, activeforeground=TEXT, font=("Segoe UI", 7),
+            padx=4, pady=1, cursor="hand2", command=self._reset_wb)
+        self.btn_wb_reset.pack(side="right")
+        self.btn_wb = tk.Button(
+            wb_row, image=self._pipette_normal, relief="flat", bd=0, bg=PANEL2,
+            activebackground=BORDER, cursor="hand2", width=24, height=20,
+            padx=4, pady=1, command=self._toggle_wb_pick)
+        self.btn_wb.pack(side="right", padx=(0, 4))
+        Tooltip(self.btn_wb, "Баланс белого: нажмите, затем кликните по серому или "
+                              "белому участку кадра — его цвет станет нейтральным")
+        Tooltip(self.btn_wb_reset, "Убрать поправку баланса белого по точке")
+        self.lbl_wb_state = tk.Label(sliders, text="нейтрально · можно выбрать точку",
+                                     bg=PANEL, fg=MUTED, font=("Segoe UI", 7), anchor="w")
+        self.lbl_wb_state.pack(fill="x", pady=(0, 3))
+        for group_title, keys in (("Цвет", cgrade.COLOR_GROUP),
+                                  ("Освещение", cgrade.LIGHT_GROUP)):
+            tk.Label(sliders, text=group_title, bg=PANEL, fg=ACCENT_HOVER,
+                     font=("Segoe UI", 8, "bold")).pack(anchor="w", pady=(2, 3))
+            for key in keys:
+                title = cgrade.ENHANCE_TITLES[key]
+                self._build_color_control(sliders, key, title)
+        self._refresh_wb_controls()
 
         return board
+
+    def _build_color_control(self, sliders: tk.Frame, key: str, title: str) -> None:
+        """Один компактный ползунок с полем точного значения для Video."""
+        box = tk.Frame(sliders, bg=PANEL)
+        box.pack(fill="x", pady=(0, 5))
+        head = tk.Frame(box, bg=PANEL)
+        head.pack(fill="x")
+        label = tk.Label(head, text=f"{title}:", bg=PANEL, fg=MUTED,
+                         font=("Segoe UI", 8), anchor="w")
+        label.pack(side="left")
+        var = tk.StringVar(value="0")
+        spin = tk.Spinbox(
+            head, from_=-100, to=100, increment=1, width=4, textvariable=var,
+            bg=PANEL2, fg=TEXT, buttonbackground=PANEL2, insertbackground=TEXT,
+            relief="flat", bd=0, font=("Segoe UI", 8), state="disabled",
+            disabledbackground=PANEL2, disabledforeground=MUTED, justify="center",
+            command=lambda k=key: self._on_spin(k))
+        spin.pack(side="right", padx=(4, 0))
+        spin.bind("<Return>", lambda _e, k=key: self._on_spin(k))
+        spin.bind("<FocusOut>", lambda _e, k=key: self._on_spin(k))
+        slider = Slider(box, width=80, command=lambda _v, k=key: self._on_slider(k))
+        slider.pack(fill="x", pady=(2, 0))
+        self.slider_labels[key] = label
+        self.slider_widgets[key] = slider
+        self.slider_vars[key] = var
+        self.slider_spins[key] = spin
+        Tooltip(slider, cgrade.ENHANCE_HINTS.get(
+            key, f"{title}: −100…+100, 0 — как записано"))
+        Tooltip(spin, f"{title}: точное значение, −100…+100")
 
     def _fit_transport(self, width: int) -> None:
         """На узком окне кнопки управления становятся компактнее."""

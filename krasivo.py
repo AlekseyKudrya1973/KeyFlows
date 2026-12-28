@@ -33,6 +33,8 @@ import i18n
 import job_control
 import mask_engines
 import sysinfo
+import color_grade as cgrade
+import upscale_core as upscale_backend
 import video_core as vcore
 import video_details
 # общие части вынесены в модули
@@ -42,13 +44,14 @@ from ui_widgets import _mmss    # noqa: F401
 # панели целиком: звук и видео — отдельные модули
 from audio_module import AudioPanelMixin   # noqa: E402
 from video_module import VideoPanelMixin   # noqa: E402
+from upscale_ui import EnhancerPage         # noqa: E402
 from video_details_ui import VideoInfoWindow   # noqa: E402
 from audio_details_ui import AudioInfoWindow   # noqa: E402
 
 
 # Название программы. Кнопка главного действия осталась «Сделай красиво».
 # Версию пишем тремя числами: 3.16.1, 3.17.0 и так далее
-VERSION = "3.25.2"
+VERSION = "3.35.0"
 TITLE = "KeyFlows"
 MUTEX_NAME = "Global\\SdelayKrasivo_SingleInstance_1"
 MASK_MODE_TITLES = {
@@ -453,7 +456,7 @@ class App(AudioPanelMixin, VideoPanelMixin):
         self.analysing = False
         self.mode = "audio"
         # У вкладок свои очереди, выбранные файлы и последние результаты.
-        self.files_by_mode: dict[str, list[Path]] = {"audio": [], "video": []}
+        self.files_by_mode: dict[str, list[Path]] = {"audio": [], "video": [], "enhance": []}
         self.files: list[Path] = self.files_by_mode[self.mode]
         self._rows: dict[Path, tuple[str, str, str]] = {}
         self._selected_by_mode: dict[str, Path | None] = {"audio": None, "video": None}
@@ -465,6 +468,9 @@ class App(AudioPanelMixin, VideoPanelMixin):
         self.codecs_worker: threading.Thread | None = None
         self.help_win: HelpWindow | None = None
         self._suppress_mask_dialog = False
+        # цветокоррекция вкладки «Видео»: множители баланса белого по точке
+        self._wb_gains: tuple[float, float, float] | None = None
+        self._wb_pick_mode = False
         self.mask_mode_win: tk.Toplevel | None = None
         self._mask_dl_running = False
         self._mask_dl_queue: queue.Queue | None = None
@@ -1062,6 +1068,11 @@ class App(AudioPanelMixin, VideoPanelMixin):
                                                width=92, height=28)
         self.btn_codecs.master.pack(side="left", padx=(16, 0))
         Tooltip(self.btn_codecs, "Что за кодировщики есть и какие использует программа")
+        self.btn_downloader = self._outline_button(
+            self.toprow, "Скачать видео…", self._show_downloader, width=124, height=28)
+        self.btn_downloader.master.pack(side="left", padx=(10, 0))
+        Tooltip(self.btn_downloader,
+                "Загрузчик видео: YouTube, Rutube, VK Video, Facebook. По умолчанию до 1080p")
         self.btn_help = self._outline_button(self.toprow, "Справка", self._show_help,
                                              width=92, height=28)
         self.btn_help.master.pack(side="left", padx=(10, 0))
@@ -1118,7 +1129,8 @@ class App(AudioPanelMixin, VideoPanelMixin):
         self.tab_buttons: dict[str, tk.Button] = {}
         for tab_mode, tab_title, tab_tip in (
                 ("audio", "Аудио", "Вкладка «Аудио»: своя очередь, настройки и спектр"),
-                ("video", "Видео", "Вкладка «Видео»: своя очередь, настройки и предпросмотр")):
+                ("video", "Видео", "Вкладка «Видео»: своя очередь, настройки и предпросмотр"),
+                ("enhance", "Улучшение", "Вкладка «Улучшение»: ИИ-улучшайзер видео со шторкой до/после")):
             button = tk.Button(
                 self.tabs_bar, text=tab_title,
                 command=lambda m=tab_mode: self._on_tab_click(m),
@@ -1269,6 +1281,10 @@ class App(AudioPanelMixin, VideoPanelMixin):
                            font=("Consolas", 9), state="disabled", wrap="word")
         self.log.pack(fill="x", padx=18, pady=(0, 8))
         Tooltip(self.log, "Журнал: что сделано, что пропущено и почему")
+        # Третья вкладка — самостоятельная страница поверх рабочего места.
+        # Создаём её последней, чтобы она была выше остальных виджетов и не
+        # вмешивалась в очереди «Аудио» и «Видео».
+        self.enhance_page = EnhancerPage(self)
 
     def _outline_button(self, parent: tk.Misc, text: str, command,
                         width: int | None = None,
@@ -1337,6 +1353,8 @@ class App(AudioPanelMixin, VideoPanelMixin):
         self._retranslate_fixed()
         self._update_mask_mode_ui()
         self._update_video_plan()
+        if hasattr(self, "enhance_page"):
+            self.enhance_page.retranslate()
         if hasattr(self, "btn_go"):
             self.btn_go.configure(text=table.get("Сделай красиво", self.btn_go.cget("text")))
 
@@ -1416,6 +1434,35 @@ class App(AudioPanelMixin, VideoPanelMixin):
             win.focus_force()
             return
         self.help_win = HelpWindow(self)
+
+    def _show_free_models(self) -> None:
+        """Бесплатные открытые модели ИИ: загрузка в «Кодеки → Бесплатные модели ИИ…»."""
+        win = getattr(self, "free_models_win", None)
+        if win is not None:
+            try:
+                if win.winfo_exists():
+                    win.lift()
+                    win.focus_force()
+                    return
+            except tk.TclError:
+                pass
+        from free_models_ui import FreeModelsDialog
+        self.free_models_win = FreeModelsDialog(self)
+
+    def _show_downloader(self) -> None:
+        """Окно загрузчика YouTube / Rutube / VK Video / Facebook."""
+        win = getattr(self, "downloader_win", None)
+        if win is not None:
+            try:
+                if win.winfo_exists():
+                    win.deiconify()
+                    win.lift()
+                    win.focus_force()
+                    return
+            except tk.TclError:
+                pass
+        from downloader_ui import DownloaderWindow
+        self.downloader_win = DownloaderWindow(self)
 
     def _show_video_info(self) -> None:
         """Окно «О видео…»: метаданные, битрейт и GOP выбранного файла."""
@@ -1597,8 +1644,8 @@ class App(AudioPanelMixin, VideoPanelMixin):
     # ---------- файлы ----------
     def _tab_label(self, mode: str) -> str:
         if getattr(self, "lang", "ru") == "en":
-            return "Audio" if mode == "audio" else "Video"
-        return "Аудио" if mode == "audio" else "Видео"
+            return {"audio": "Audio", "video": "Video", "enhance": "Enhance"}.get(mode, mode)
+        return {"audio": "Аудио", "video": "Видео", "enhance": "Улучшение"}.get(mode, mode)
 
     def _update_tabs(self) -> None:
         """Показать активную вкладку и число файлов в очередях."""
@@ -1626,7 +1673,7 @@ class App(AudioPanelMixin, VideoPanelMixin):
 
     def _on_tab_click(self, mode: str) -> None:
         """Ручное переключение вкладки; во время обработки оно заблокировано."""
-        if mode not in ("audio", "video"):
+        if mode not in ("audio", "video", "enhance"):
             return
         if getattr(self, "busy", False):
             self.status.configure(text=i18n.translate("Идёт работа — вкладки пока недоступны"))
@@ -1659,8 +1706,8 @@ class App(AudioPanelMixin, VideoPanelMixin):
             self._tree_rebuilding = False
 
     def _set_mode(self, mode: str, *, force: bool = False) -> None:
-        """Открыть вкладку «Аудио» или «Видео» — целиком, со своей очередью."""
-        if mode not in ("audio", "video"):
+        """Открыть вкладку «Аудио», «Видео» или «Улучшение»."""
+        if mode not in ("audio", "video", "enhance"):
             return
         if getattr(self, "busy", False) and getattr(self, "mode", mode) != mode:
             return
@@ -1673,6 +1720,17 @@ class App(AudioPanelMixin, VideoPanelMixin):
         elif previous == "audio" and mode != "audio" and hasattr(self, "player"):
             self._stop_play()
         self.mode = mode
+        if mode == "enhance":
+            # Улучшайзер — отдельная страница: у неё своя картинка, позиция и
+            # прогресс. Прячем рабочие места звука/видео, шапка остаётся общей.
+            self.audio_board.grid_remove()
+            self.video_board.grid_remove()
+            self.enhance_page.show()
+            self.files = self.files_by_mode[mode]
+            self._update_tabs()
+            return
+        if hasattr(self, "enhance_page"):
+            self.enhance_page.hide()
         if mode == "video":
             self.audio_board.grid_remove()
             self.video_board.grid()
@@ -1871,6 +1929,7 @@ class App(AudioPanelMixin, VideoPanelMixin):
                 "bitrate_kbps": bitrate,
                 "enhance_params": {key: int(var.get())
                                    for key, var in self.slider_widgets.items()},
+                "wb_gains": tuple(self._wb_gains) if self._wb_gains else None,
                 "chroma": bool(self.var_chroma.get()),
                 "dynamic_mask": bool(self.var_dmask.get()),
                 "static_mask": bool(self.var_smask.get()),
@@ -1899,7 +1958,8 @@ class App(AudioPanelMixin, VideoPanelMixin):
         """Скопирует ли обработка потоки (как в vcore.process) без перекодирования."""
         params = options["enhance_params"]
         if (options.get("cuts") or options.get("cut")
-                or options["chroma"] or any(int(value or 0) for value in params.values())
+                or options["chroma"]
+                or cgrade.has_grading(params, getattr(self, "_wb_gains", None))
                 or options["dynamic_mask"] or options["static_mask"]
                 or options["bitrate_kbps"]):
             return False
@@ -2096,7 +2156,7 @@ class App(AudioPanelMixin, VideoPanelMixin):
     def _preview_filters(self) -> str:
         options = self._video_opts()
         return vcore.build_filters(self._preview_scan(), options["enhance_params"],
-                                   options["chroma"])
+                                   options["chroma"], options.get("wb_gains"))
 
     def _preview_mask_enabled(self) -> bool:
         var = getattr(self, "var_preview_mask", None)
@@ -3133,6 +3193,14 @@ class App(AudioPanelMixin, VideoPanelMixin):
 
     def _on_close(self) -> None:
         self._stop_preview_playback(refresh=False)
+        downloader = getattr(self, "downloader_win", None)
+        if downloader is not None:
+            try:
+                downloader.shutdown()
+            except tk.TclError:
+                pass
+        if hasattr(self, "enhance_page"):
+            self.enhance_page.shutdown()
         self._save_settings()
         try:
             self._clean_temp()
@@ -3173,6 +3241,7 @@ class App(AudioPanelMixin, VideoPanelMixin):
         for key, slider in self.slider_widgets.items():
             slider.set(0)
             self._on_slider(key, refresh=False)
+        self._reset_wb(silent=True)
         # хромакей и маски: выключение сбрасывает контур и цвет с пипетки
         self.var_chroma.set(False)
         self.var_dmask.set(False)
@@ -3188,6 +3257,14 @@ class App(AudioPanelMixin, VideoPanelMixin):
         self._apply_mask_locks()
         self._update_mask_mode_ui()
         self._update_video_plan()
+        self.enhance_page.reset_defaults()
+        downloader = getattr(self, "downloader_win", None)
+        if downloader is not None:
+            try:
+                downloader.reset_defaults()
+            except tk.TclError:
+                pass
+        self._downloader_prefs = {}
         self._redraw_analysis()
         self._refresh_preview_soon()
         if not self.var_auto.get():
@@ -3250,6 +3327,9 @@ class App(AudioPanelMixin, VideoPanelMixin):
         return max(0.0, min(1.0, nx)), max(0.0, min(1.0, ny))
 
     def _mask_click(self, event) -> None:
+        if getattr(self, "_wb_pick_mode", False):
+            self._pick_white_balance(event)
+            return
         if getattr(self, "_pick_mode", False):
             self._pick_click(event)
             return
@@ -3386,6 +3466,9 @@ class App(AudioPanelMixin, VideoPanelMixin):
         """Пипетка: следующий клик по кадру берёт цвет заливки."""
         if not self.var_chroma.get():
             return
+        if getattr(self, "_wb_pick_mode", False):
+            self._wb_pick_mode = False
+            self._refresh_wb_controls()
         self._pick_mode = not getattr(self, "_pick_mode", False)
         self.btn_pick.configure(image=(self._pipette_active if self._pick_mode
                                        else self._pipette_normal),
@@ -3411,6 +3494,87 @@ class App(AudioPanelMixin, VideoPanelMixin):
         self.swatch.configure(bg="#%02x%02x%02x" % (red, green, blue))
         self.log_line(f"Цвет заливки: R{red} G{green} B{blue}")
         self._schedule_fast_mask(60)
+
+    def _refresh_wb_controls(self) -> None:
+        """Показывает, активна ли пипетка баланса белого и есть ли поправка."""
+        btn = getattr(self, "btn_wb", None)
+        if btn is None:
+            return
+        picking = bool(getattr(self, "_wb_pick_mode", False))
+        active = bool(getattr(self, "_wb_gains", None))
+        btn.configure(image=(self._pipette_active if picking else self._pipette_normal),
+                      bg=ACCENT if picking else PANEL2)
+        reset = getattr(self, "btn_wb_reset", None)
+        if reset is not None:
+            reset.configure(state="normal" if active else "disabled",
+                            fg=ACCENT_HOVER if active else MUTED)
+        state = getattr(self, "lbl_wb_state", None)
+        if state is not None:
+            if picking:
+                state.configure(text="Кликните по серому или белому участку кадра",
+                                fg=ACCENT_HOVER)
+            elif active:
+                g = self._wb_gains or (1.0, 1.0, 1.0)
+                state.configure(text=f"по точке · множители {g[0]:.2f} / {g[1]:.2f} / {g[2]:.2f}",
+                                fg=GREEN)
+            else:
+                state.configure(text="нейтрально · можно выбрать точку", fg=MUTED)
+
+    def _toggle_wb_pick(self) -> None:
+        """Пипетка баланса белого: следующий клик по кадру берёт нейтраль."""
+        if not getattr(self, "_preview_path", None) and not getattr(self, "_preview_src", None):
+            messagebox.showinfo(TITLE, "Сначала выберите видео — появится кадр для выбора точки.")
+            return
+        if not getattr(self, "_wb_pick_mode", False) and getattr(self, "_pick_mode", False):
+            self._pick_mode = False
+            if hasattr(self, "btn_pick"):
+                self.btn_pick.configure(image=self._pipette_normal, bg=PANEL2, fg=TEXT)
+        self._wb_pick_mode = not getattr(self, "_wb_pick_mode", False)
+        self._refresh_wb_controls()
+        if self._wb_pick_mode:
+            self.log_line("Баланс белого: кликните по нейтральному серому или белому участку кадра.")
+
+    def _reset_wb(self, silent: bool = False) -> None:
+        had = bool(getattr(self, "_wb_gains", None)) or bool(getattr(self, "_wb_pick_mode", False))
+        self._wb_gains = None
+        self._wb_pick_mode = False
+        self._refresh_wb_controls()
+        if not silent:
+            if had:
+                self.log_line("Баланс белого сброшен — цвет как у исходника.")
+            if getattr(self, "mode", "") == "video":
+                self._update_video_plan()
+
+    def _pick_white_balance(self, event) -> None:
+        point = self._canvas_point(event)
+        src = getattr(self, "_preview_src", None)
+        if point is None or src is None:
+            return
+        raw = Path(tempfile.gettempdir()) / f"krasivo-wb-{os.getpid()}.png"
+        try:
+            if not vcore.frame(src, raw, at=getattr(self, "_preview_at", None),
+                               filters="", width=960):
+                raise RuntimeError("кадр не прочитан")
+            with Image.open(raw) as image:
+                width, height = image.size
+                px = min(width - 1, max(0, int(point[0] * (width - 1))))
+                py = min(height - 1, max(0, int(point[1] * (height - 1))))
+                rgb = image.convert("RGB").getpixel((px, py))
+            gains = cgrade.white_balance_gains(rgb)
+        except Exception as exc:                        # noqa: BLE001
+            self.log_line(f"Баланс белого: не удалось прочитать точку ({exc}).")
+            return
+        if gains is None:
+            self.log_line("Баланс белого: точка слишком тёмная — выберите более светлый серый или белый участок.")
+            self.root.bell()
+            return
+        self._wb_gains = gains
+        self._wb_pick_mode = False
+        self._refresh_wb_controls()
+        self.log_line(
+            "Баланс белого по точке: R{r} G{g} B{b} → множители {gr:.2f} / {gg:.2f} / {gb:.2f}".format(
+                r=rgb[0], g=rgb[1], b=rgb[2], gr=gains[0], gg=gains[1], gb=gains[2]))
+        self._update_video_plan()
 
     def _on_chroma_change(self) -> None:
         """Выключили хромакей — маски и цвет сбрасываются."""
@@ -4185,11 +4349,13 @@ class App(AudioPanelMixin, VideoPanelMixin):
             tooltip.text = (
                 "Параметры исходника и план: битрейт, ожидаемый размер, "
                 "как будет называться готовый файл\n"
-                "Настройки изображения — " + " · ".join(values[:5]) + "\n"
-                "Цвет каналов — " + " · ".join(values[5:])
+                "Цвет — " + " · ".join(values[:3]) + "\n"
+                "Освещение — " + " · ".join(values[3:9]) + "\n"
+                "Каналы — " + " · ".join(values[9:])
             )
 
         signature = (tuple(options["enhance_params"].values()), options["chroma"],
+                     options.get("wb_gains"),
                      options["dynamic_mask"], options["mask_mode"],
                      options.get("mask_effort"),
                      tuple(options["mask_polygon"] or ()))
@@ -4849,9 +5015,14 @@ class App(AudioPanelMixin, VideoPanelMixin):
                     "mask_effort": self.var_ai_effort.get(),
                     "enhance": {key: int(slider.get())
                                 for key, slider in self.slider_widgets.items()},
+                    "wb_gains": list(self._wb_gains) if self._wb_gains else None,
                     "feather": int(self.mask_sliders["feather"].get()),
                     "border": int(self.mask_sliders["border"].get()),
                 },
+                # улучшайзер видео (Topaz): выбранная модель
+                "enhancer": self.enhance_page.settings(),
+                # загрузчик с сайтов: качество, папка, cookies
+                "downloader": self._saved_downloader_settings(),
             }
             SETTINGS.write_text(json.dumps(data, ensure_ascii=False, indent=2),
                                 encoding="utf-8")
@@ -4863,17 +5034,19 @@ class App(AudioPanelMixin, VideoPanelMixin):
             data = json.loads(SETTINGS.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return
+        self._downloader_prefs = data.get("downloader") if isinstance(data.get("downloader"), dict) else {}
         if data.get("geometry"):
             try:
                 self.root.geometry(data["geometry"])
             except tk.TclError:
                 pass
-        if data.get("mode") in ("audio", "video"):
+        if data.get("mode") in ("audio", "video", "enhance"):
             try:
                 self._set_mode(data["mode"])
             except Exception:                          # noqa: BLE001
                 pass
         self._load_video_settings(data.get("video") or {})
+        self.enhance_page.load_settings(data.get("enhancer") or {})
         if data.get("lang") in ("Русский", "English"):
             self.var_lang.set(data["lang"])
             self.lang = "en" if data["lang"] == "English" else "ru"
@@ -4902,6 +5075,16 @@ class App(AudioPanelMixin, VideoPanelMixin):
         if isinstance(data.get("deess_amount"), (int, float)):
             self.slider_deess.set(int(data["deess_amount"]))
         self._on_deess()
+
+    def _saved_downloader_settings(self) -> dict:
+        win = getattr(self, "downloader_win", None)
+        if win is not None:
+            try:
+                if win.winfo_exists():
+                    return win.settings()
+            except tk.TclError:
+                pass
+        return getattr(self, "_downloader_prefs", {}) or {}
 
     def _load_video_settings(self, video: dict) -> None:
         """Возвращает настройки видео и масок из сохранённого состояния."""
@@ -4936,6 +5119,9 @@ class App(AudioPanelMixin, VideoPanelMixin):
                 if key in self.slider_widgets:
                     self.slider_widgets[key].set(int(slider))
                     self._on_slider(key, refresh=False)
+            self._wb_gains = cgrade.clean_wb_gains(video.get("wb_gains"))
+            self._wb_pick_mode = False
+            self._refresh_wb_controls()
             for key in ("feather", "border"):
                 if key in video and key in self.mask_sliders:
                     self.mask_sliders[key].set(int(video[key]))
@@ -5425,6 +5611,9 @@ class CodecsWindow(tk.Toplevel):
         self.lbl.pack(side="bottom", fill="x", pady=(8, 0))
         table.pack(fill="both", expand=True, pady=(10, 0))
 
+        self.btn_free_models = app._outline_button(
+            self.footer, i18n.translate("Бесплатные модели ИИ…"), app._show_free_models)
+        self.btn_free_models.master.pack(side="left", padx=(0, 8))
         self.btn_check = app._outline_button(
             self.footer, i18n.translate("Проверить обновление"), self.check)
         self.btn_update = app._outline_button(
@@ -5570,13 +5759,26 @@ HELP_TEXT = """\
 
 KeyFlows обрабатывает звук и видео: из «как записалось» делает
 «как для подкаста». Главное действие — кнопка «Сделай красиво».
-Вверху справа, рядом со «Сброс» и «Выход», — две вкладки: «Аудио» и «Видео».
-Вкладка задаёт рабочее место: у каждой свой список файлов, свои настройки
-и результаты. Рядом — переключатель «Автоконвертер».
-Всё считается на этом компьютере: интернет не нужен, ничего никуда
-не отправляется и не устанавливается. Единственное исключение — кнопки
-«Проверить обновление» и «Обновить ffmpeg» в окне «Кодеки…»,
-и только по нажатию.
+Вверху справа, рядом со «Сброс» и «Выход», — три вкладки: «Аудио»,
+«Видео» и «Улучшение». Вкладка задаёт рабочее место: у каждой свой список
+файлов, свои настройки и результаты. Рядом — переключатель
+«Автоконвертер». В верхней строке есть «Кодеки…», «Скачать видео…» и
+«Справка».
+
+«Аудио» и «Видео» чистят, нормализуют, кодируют и делают хромакей.
+«Улучшение» — отдельная страница локального ИИ-улучшайзера кадров:
+модели Topaz Video (устанавливаются отдельно) и бесплатные Real-ESRGAN,
+которые скачиваются в «Кодеках». Кнопка «Скачать видео…» открывает
+загрузчик с сайтов YouTube, Rutube, VK Video, Facebook, X (Twitter),
+Reddit и TikTok; это отдельное окно и отдельная задача.
+
+Всё считается на этом компьютере, аудио и видео никуда не отправляются.
+Сам KeyFlows ничего не устанавливает и не скачивает без вашего действия.
+Интернет нужен только по явному нажатию: «Проверить обновление» или
+«Обновить ffmpeg» в «Кодеках», «Скачать» в окне бесплатных моделей ИИ,
+«Скачать» в загрузчике видео (туда уходит только вставленная ссылка).
+Topaz Video и его модели KeyFlows не ставит и не загружает: это делает
+пользователь самостоятельно в Topaz.
 
 Видео принимается в MP4, MOV, QuickTime QT, MKV, AVI, WebM, M4V, WMV,
 MPG/MPEG, TS/MTS/M2TS/M2T, MXF и 3GP. Файл .qt переименовывать не нужно:
@@ -5597,8 +5799,10 @@ MPG/MPEG, TS/MTS/M2TS/M2T, MXF и 3GP. Файл .qt переименовыват
 
 КАК ПОЛЬЗОВАТЬСЯ
 
-1. Вверху справа выберите вкладку «Аудио» или «Видео». Щелчок по вкладке
-   переключает только рабочее место — очереди и настройки не теряются.
+1. Вверху справа выберите вкладку «Аудио», «Видео» или «Улучшение».
+   Щелчок по вкладке переключает только рабочее место — очереди и
+   настройки не теряются. Для аудио и видео очередь общая с перетаскиванием;
+   у «Улучшения» своя страница и своя пакетная очередь.
 2. Перетащите файл или папку в окно программы — или нажмите на рамку
    и выберите файлы. Файл попадёт в очередь своей вкладки. Если открыта
    другая вкладка, окно само откроет подходящую: для видео появятся
@@ -5787,13 +5991,21 @@ avg_frame_rate/r_frame_rate и признаку чересстрочности; 
 
 УЛУЧШИТЬ ВИДЕО
 
-• Восемь ползунков −100…+100: Яркость, Контраст, Насыщенность, Света,
-  Тени и «Цвет каналов» — Красный, Зелёный, Синий. Рядом с каждым есть
-  поле со счётчиком: введите точное значение и нажмите Enter (или уйдите
-  из поля). Наведите мышь на строку плана — подсказка покажет все восемь
-  текущих значений.
-• «Света» и «Тени» работают по кривой: «Тени +20» поднимает тёмные места,
-  «Света −20» приглушает пересветы.
+• Блок «Цвет и свет» содержит девять ползунков −100…+100: Температура,
+  Оттенок, Насыщенность; Экспозиция, Контрастность, Подсветка, Тени,
+  Белые, Чёрные. Рядом с каждым есть поле со счётчиком: введите точное
+  значение и нажмите Enter (или уйдите из поля). Отдельно сохранены
+  ручные каналы «Цвет каналов» — Красный, Зелёный, Синий. Наведите мышь
+  на строку плана — подсказка покажет текущие значения.
+• Прежний ползунок «Яркость» теперь называется «Экспозиция» и считает
+  шаги экспозиции. Температура и Оттенок правят баланс белого, а
+  «Насыщенность» — насыщенность цвета. Рядом есть пипетка баланса белого:
+  нажмите её и кликните по нейтральному серому/белому на кадре; «Сброс»
+  пипетки убирает поправку. Подробнее — в разделе «ЦВЕТ И СВЕТ».
+• «Подсветка» и «Тени» работают по кривой: «Тени +20» поднимает тёмные
+  места, «Подсветка −20» приглушает пересветы. «Белые» и «Чёрные»
+  управляют краями светлого и тёмного диапазона, «Контрастность» — общей
+  S-кривой. Значения те же, что и в панели «Цвет и свет» на «Улучшении».
 • Пресеты-заготовки: «Чуть сочнее», «Контрастнее», «Кинематографично»,
   «Мягкий свет для монтажа» — расставляют ползунки, дальше их можно крутить.
 • Как только двигаете ползунок, пресет переключается на «Свои настройки»;
@@ -5947,6 +6159,165 @@ avg_frame_rate/r_frame_rate и признаку чересстрочности; 
   krasivo-selftest.txt появится в папке временных файлов.
 
 
+УЛУЧШАЙЗЕР ВИДЕО — МОДЕЛИ, ЦВЕТ, ОТРЕЗОК, ОЧЕРЕДЬ
+
+Третья вкладка «Улучшение» расположена рядом с «Видео». Вверху справа в
+одну строку стоят два независимых списка моделей. Оранжевая точка и слово
+«выбрана» показывают, какой список сейчас работает.
+
+• Верхний список — модели Topaz Video. KeyFlows не устанавливает Topaz и
+  не скачивает его модели. Если Topaz Video не найден, список серый, а
+  подсказка объясняет, что установить его нужно самостоятельно. Если Topaz
+  уже установлен, откройте менеджер моделей Topaz Video, загрузите нужные
+  модели и нажмите «Проверить». Кнопка «Как установить» открывает справку.
+  Iris Medium рекомендуется по умолчанию; Starlight Precise 2.6 остаётся
+  последним пунктом с предупреждением «ОЧЕНЬ МЕДЛЕННО».
+• Нижний — бесплатные открытые модели Real-ESRGAN. Они не требуют Topaz.
+  Нажмите «Кодеки → модели…» (или в окне «Кодеки» — «Бесплатные модели ИИ…»).
+  Там три варианта: Real-ESRGAN General для реального видео, Real-ESRGAN
+  Anime для рисунков 2D и более быстрая Real-ESRGAN Anime Video x2 для
+  аниме-видео. Последние две не предназначены для живого человека.
+  Веса не входят в KeyFlows.exe: кнопка «Скачать выбранную» берёт архив
+  (около 45 МБ) из официального релиза Real-ESRGAN на GitHub, проверяет
+  SHA-256 и кладёт веса в папку пользователя. Повторные модели берутся из
+  уже скачанного архива. Движок ncnn-Vulkan (BSD-3-Clause) встроен.
+  Это медленный покадровый расчёт: на RTX 3060 General обрабатывает один
+  кадр 1080p примерно за 18 секунд. Он может перерисовывать мелкие буквы,
+  текст на майке и детали лица. Поэтому проба бесплатной модели — один кадр,
+  а перед полным рендером показывается оценка времени и предупреждение.
+• Модель и настройки «Цвет и свет» общие для всех режимов. Смена модели
+  сбрасывает старый предпросмотр.
+
+ЦВЕТ И СВЕТ
+
+Кнопка «Цвет и свет ▸» раскрывает справа панель с девятью ползунками
+от −100 до +100: Температура, Оттенок, Насыщенность; Экспозиция,
+Контрастность, Подсветка, Тени, Белые, Чёрные. Ноль — нейтрально.
+В балансе белого нажмите пипетку и кликните по серому или белому участку
+оригинала: KeyFlows подберёт множители R/G/B, чтобы точка стала нейтральной.
+Слишком тёмная точка отклоняется. «Убрать» очищает баланс, «Сбросить» —
+все поправки панели. Слева всегда неизменённый оригинал, справа —
+улучшенный кадр с цветокоррекцией; он обновляется сразу после ползунка.
+Цвет встраивается в итоговый рендер. Те же девять настроек и пипетка есть
+во вкладке «Видео»; там дополнительно сохранены ручные каналы R/G/B.
+
+ОТРЕЗОК И СОХРАНЕНИЕ ПРИ ОСТАНОВКЕ
+
+Под картинкой строка «Рендер:». Выберите «весь ролик» или «отрезок».
+Для отрезка введите начало и конец как мм:сс или чч:мм:сс, например
+00:00 и 00:30; можно указать первую или конкретную часть ролика.
+Строка под полями показывает длительность и число кадров. «Улучшить
+отрезок» после успешной пробы создаёт отдельный файл …_улучшено_фрагмент.mp4
+со звуком только этого отрезка. Оригинал не меняется.
+
+Во время полного рендера или рендера отрезка доступны две кнопки:
+«Остановить и сохранить» — ffmpeg штатно закрывает MP4, а Starlight и
+бесплатная модель собирают уже готовые кадры в проигрываемый фрагмент.
+Сохранённое время показывается в строке состояния. Если рендерился весь
+ролик, файл получает имя …_улучшено_фрагмент.mp4, а не имя полного итога.
+«Отменить без сохранения» удаляет недописанный результат. Если ни один кадр
+ещё не готов, сохранять нечего. Остановленный фрагмент — самостоятельный
+клип; полный рендер после проверки запускается заново.
+
+ПАКЕТНАЯ ОЧЕРЕДЬ
+
+Кнопка «Пакетная очередь…» открывает окно очереди. Добавьте туда несколько
+видео кнопкой «Добавить видео…» или перетащите сразу несколько файлов
+(либо папку) в основную область «Улучшения». Один файл открывается как
+раньше; несколько — в окне очереди. Модель, «Цвет и свет» и весь ролик
+целиком выбираются одни для всей очереди и фиксируются при старте.
+Файлы обрабатываются последовательно на одной видеокарте. У каждого свой
+статус: ожидает, улучшается, готово, фрагмент сохранён, ошибка, остановлено.
+Ошибка одного файла не прекращает остальные. В конце — сводка, кнопки
+«Повторить неготовые» и «Убрать готовые». Уже готовые файлы не переделываются.
+«Остановить и сохранить» сохраняет готовую часть текущего файла и снимает
+остальные как не начатые. «После текущего» даёт доделать текущий файл
+целиком и затем останавливает очередь. «Отменить без сохранения» удаляет
+текущий результат, остальные не запускаются. Перед стартом показывается
+подтверждение с числом файлов и оценкой времени для медленных моделей.
+Список очереди хранится до закрытия KeyFlows.
+
+СКАЧАТЬ ВИДЕО С САЙТОВ
+
+В верхней строке справа, между «Кодеки…» и «Справка», есть кнопка
+«Скачать видео…». Она открывает отдельное окно; звук, видео и улучшайзер
+менять не нужно. Окно умеет скачивать публичные ролики YouTube, Rutube,
+VK Video, Facebook, X (Twitter), Reddit и TikTok через открытый
+yt-dlp. Reddit часто требует авторизацию — для него понадобится свой
+cookies.txt. «Одноклассники» из списка убраны. Вставьте полную ссылку http или https в поле «Ссылка на видео»:
+работает обычное Ctrl+V, когда курсор в поле, и даже когда фокус на кнопке
+окна — тогда ссылка сама попадёт в поле. Есть также кнопка «Вставить».
+Это ссылка на один ролик; плейлист целиком не скачивается.
+
+«Качество» по умолчанию — 1080p, не выше Full HD. Значение означает
+лучший доступный формат до этого предела, а не искусственное увеличение
+разрешения. Если 1080p у ролика есть, предпочтение отдаётся H.264/AVC
+в MP4 со звуком AAC; для портретного или квадратного видео предел
+считается и по ширине. Если 1080p нет, скачается лучшее доступное более
+низкое качество. В списке также 720p, 480p и «Оригинал — как у источника
+(размер и ориентация)» без ограничения: этот вариант сохраняет исходные
+отображаемые ширину, высоту и поворот. Видео и звук при необходимости берутся раздельно и
+объединяются встроенным ffmpeg в один MP4.
+
+«Куда сохранять» по умолчанию указывает на папку «Загрузки» пользователя.
+Путь можно изменить в поле или кнопкой «Обзор…». Имя файла — название
+ролика и [идентификатор], например «Название [id].mp4»; недопустимые в
+Windows символы заменяются. Фактическая папка последнего готового видео
+сразу запоминается и подставляется при следующем запуске.
+Во время загрузки показываются этап (видео, затем звук), проценты,
+скачанные и общие байты, скорость и ориентировочное оставшееся время.
+«Отменить загрузку» останавливает только текущую загрузку и удаляет её
+временные файлы .part; ранее готовые файлы остаются. После финиша кнопки
+«Открыть видео», «Открыть папку» и «В “Улучшение” →» — последняя передаёт
+скачанный файл прямо на страницу улучшайзера. Качество, папка и путь
+cookies запоминаются.
+
+Совместимость видео. Если сайт отдаёт видео в HEVC/H.265 (так бывает у
+TikTok), VP9 или AV1 (так бывает у Facebook), KeyFlows после загрузки
+автоматически перекодирует его в H.264
+High с yuv420p и AAC. Иначе на Windows плеер может показать чёрный экран при
+работающем звуке. В строке состояния на время перекодирования пишется
+«Перекодирую в H.264…»; разрешение и длительность сохраняются, звук
+становится AAC 192 кбит/с. Исходные отображаемые размеры и ориентация
+сохраняются: ffmpeg сам поворачивает кадр по матрице поворота исходника и
+записывает H.264 уже в правильной ориентации; частота кадров передаётся без
+изменения. Например, телефонный ролик 576×1024 с поворотом 90° стал
+1024×576 без метаданных поворота — на экране он выглядит так же, как исходник.
+При отмене во время этого шага недописанный файл
+удаляется. Эта же проверка работает для уже скачанного файла, выбранного
+в вопросе о дубликате: «Открыть существующий» или «Переименовать» при
+несовместимом HEVC/H.265/VP9/AV1 сначала исправят его в H.264.
+
+В список также добавлен TikTok. Встроенный yt-dlp содержит его экстрактор,
+однако TikTok может ограничивать загрузку по IP или требовать cookies;
+если сервер отвечает «IP address is blocked», это ограничение TikTok, а не
+ошибка ввода ссылки. Тем не менее TikTok может быть доступен с вашей сети.
+«Одноклассники» по решению пользователя из списка источников убраны;
+ссылки ok.ru/clip/ по-прежнему получают понятное объяснение о
+неподдерживаемом формате.
+
+Если ролик с таким идентификатором уже лежит в выбранной папке, до начала
+скачивания появляется вопрос «Это видео уже скачано». Выборы:
+«Открыть существующий» — ничего не скачивать и показать готовый файл;
+«Скачать копию» — загрузить ещё раз и сохранить рядом с именем
+«(копия).mp4» (следующие — «(копия 2).mp4» и т. д.);
+«Переименовать…» — переименовать уже существующий файл, не скачивая его
+повторно; «Отмена» — не менять файлы. Существующий файл без вашего выбора
+не перезаписывается и не удаляется.
+
+Некоторые ролики требуют входа или подтверждения возраста. В необязательном
+поле Cookies.txt можно выбрать собственный файл cookies в формате Netscape;
+KeyFlows не читает пароли и cookies браузера сам, не обходит DRM, платный
+доступ или приватность. Скачивайте только доступный вам контент с
+соблюдением авторских прав и правил сайта. Ошибки сайта, отсутствие
+интернета, недоступность или необходимость cookies показываются в окне
+загрузчика с подсказкой. Встроенный Node.js и официальный yt-dlp-ejs
+используются для JavaScript-проверки YouTube; версии yt-dlp 2026.12.12 и
+yt-dlp-ejs 0.9.0 входят в сборку. Интернет используется только для вашей
+загрузки; если сайт изменил защиту, поддержка может потребовать более
+нового yt-dlp.
+
+
 ОБЩЕЕ
 
 • «Остановить» останавливает работу; уже сделанные файлы остаются.
@@ -5967,7 +6338,7 @@ avg_frame_rate/r_frame_rate и признаку чересстрочности; 
 Программирование — AI DeepSeek (агент lead).
 Собрано на Python: tkinter, Pillow, OpenCV, NumPy, MediaPipe, ffmpeg внутри exe.
 
-Версия %VERSION% · 22.12.2026
+Версия %VERSION% · 29.12.2026
 """.replace("%VERSION%", VERSION)
 
 # заголовки разделов справки — их подсвечиваем оранжевым
@@ -5983,6 +6354,11 @@ HELP_HEADERS = (
     "ХРОМАКЕЙ И МАСКИ",
     "АВТОКОНВЕРТЕР — ФАЙЛ НА ЯРЛЫК",
     "ОКНО «КОДЕКИ…»",
+    "УЛУЧШАЙЗЕР ВИДЕО — МОДЕЛИ, ЦВЕТ, ОТРЕЗОК, ОЧЕРЕДЬ",
+    "ЦВЕТ И СВЕТ",
+    "ОТРЕЗОК И СОХРАНЕНИЕ ПРИ ОСТАНОВКЕ",
+    "ПАКЕТНАЯ ОЧЕРЕДЬ",
+    "СКАЧАТЬ ВИДЕО С САЙТОВ",
     "ЕСЛИ ЧТО-ТО НЕ ТАК",
     "ОБЩЕЕ",
     "АВТОРЫ",
@@ -6184,6 +6560,40 @@ if __name__ == "__main__":
             text += "\n" + mask_engines.selftest()
         except Exception as exc:                       # noqa: BLE001
             text += f"\nAI: ОШИБКА ({exc})"
+            ok = False
+        try:
+            report = cgrade.selftest()
+            text += "\n" + report
+            if "ОШИБКА" in report:
+                ok = False
+        except Exception as exc:                       # noqa: BLE001
+            text += f"\nЦветокоррекция: ОШИБКА ({exc})"
+            ok = False
+        try:
+            import free_models as _free_models
+            report = _free_models.selftest()
+            text += "\n" + report
+            if "ОШИБКА" in report:
+                ok = False
+        except Exception as exc:                       # noqa: BLE001
+            text += f"\nБесплатные ИИ-модели: ОШИБКА ({exc})"
+            ok = False
+        try:
+            import downloader_core as _downloader_core
+            report = _downloader_core.selftest()
+            text += "\n" + report
+            if "ОШИБКА" in report:
+                ok = False
+        except Exception as exc:                       # noqa: BLE001
+            text += f"\nЗагрузчик видео: ОШИБКА ({exc})"
+            ok = False
+        try:
+            report = upscale_backend.selftest()
+            text += "\n" + report
+            if "ОШИБКА" in report:
+                ok = False
+        except Exception as exc:                       # noqa: BLE001
+            text += f"\nУлучшайзер: ОШИБКА ({exc})"
             ok = False
         try:
             import sounddevice as sd

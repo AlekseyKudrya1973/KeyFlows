@@ -22,6 +22,7 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import job_control
+import color_grade
 
 # Ширина, в которой считается маска: чем мельче, тем грубее её край.
 MASK_WIDTH = 720
@@ -103,10 +104,8 @@ AUDIO_DEFAULT_BITRATE = "192"
 AUDIO_DEFAULT_RATE = "44100"
 AUDIO_DEFAULT_CHANNELS = "Стерео"
 
-ENHANCE_PARAMS = ("brightness", "contrast", "saturation", "highlights", "shadows",
-                  "red", "green", "blue")
-ENHANCE_NAMES = ("Яркость", "Контраст", "Насыщенность", "Света", "Тени",
-                 "Красный", "Зелёный", "Синий")
+ENHANCE_PARAMS = color_grade.ENHANCE_PARAMS
+ENHANCE_NAMES = color_grade.ENHANCE_NAMES
 
 # пресеты лишь заполняют ползунки, дальше их можно крутить вручную
 ENHANCE_PRESETS = {
@@ -1453,33 +1452,19 @@ def _filters(scale: str, enhance: str) -> str:
     return ",".join(part for part in (scale, enhance) if part)
 
 
-def build_filters(scale: str, params: dict | None, chroma: bool = False) -> str:
-    """Собирает цепочку фильтров: масштаб, яркость/контраст/насыщенность,
-    света/тени и (по желанию) выравнивание зелёного фона."""
-    values = {key: int((params or {}).get(key, 0)) for key in ENHANCE_PARAMS}
+def build_filters(scale: str, params: dict | None, chroma: bool = False,
+                  wb_gains=None) -> str:
+    """Масштаб + общая цветокоррекция (цвет, свет, каналы, баланс белого).
+
+    Сама математика живёт в color_grade.py — один и тот же фильтр получают
+    вкладка «Видео» и улучшайзер, чтобы предпросмотр совпадал с результатом.
+    """
     parts: list[str] = []
     if scale:
         parts.append(scale)
-
-    brightness = values["brightness"] / 100.0 * 0.4           # −0.4…+0.4
-    contrast = 1.0 + values["contrast"] / 100.0 * 0.8          # 0.2…1.8
-    saturation = 1.0 + values["saturation"] / 100.0 * 1.0      # 0…2
-    # хромакей картинку не красит: он только заливает фон, поэтому своих
-    # правок цвета здесь нет (раньше был зелёный «буст» — это было ошибкой)
-    if any((values["brightness"], values["contrast"], values["saturation"])):
-        parts.append(f"eq=brightness={brightness:.3f}:"
-                     f"contrast={contrast:.3f}:saturation={saturation:.3f}")
-
-    low_out = min(0.48, max(0.06, 0.25 + values["shadows"] / 100.0 * 0.16))
-    high_out = min(0.94, max(0.52, 0.75 + values["highlights"] / 100.0 * 0.16))
-    if values["shadows"] or values["highlights"]:
-        parts.append(f"curves=all='0/0 0.25/{low_out:.3f} 0.75/{high_out:.3f} 1/1'")
-
-    red = 1.0 + values["red"] / 200.0                       # 0.5…1.5
-    green = 1.0 + values["green"] / 200.0
-    blue = 1.0 + values["blue"] / 200.0
-    if values["red"] or values["green"] or values["blue"]:
-        parts.append(f"colorchannelmixer=rr={red:.3f}:gg={green:.3f}:bb={blue:.3f}")
+    color = color_grade.build_color_filters(params, wb_gains)
+    if color:
+        parts.append(color)
     return ",".join(parts)
 
 
@@ -1803,7 +1788,8 @@ def _process_segmented(src: Path, dst: Path, info: dict, duration: float, kbps: 
                        scan: str = "progressive",
                        chunks: list[tuple[float, float]] | None = None,
                        audio_ranges: list[tuple[float, float]] | None = None,
-                       masked: bool = True) -> dict:
+                       masked: bool = True,
+                       wb_gains=None) -> dict:
     """Куски по 2 минуты: маска следующего считается, пока кодируется текущий."""
     from concurrent.futures import ThreadPoolExecutor
 
@@ -1815,11 +1801,11 @@ def _process_segmented(src: Path, dst: Path, info: dict, duration: float, kbps: 
     chain = build_filters(
         ",".join(x for x in (scan_filter(info, scan),
                              _scale_filter(height, info["height"])) if x),
-        params, chroma)
+        params, chroma, wb_gains)
     deint = deinterlace_filter(info) if scan == "progressive" else ""
     # цвет заливки берём с кадра после улучшений (как его увидит зритель),
     # а маску считаем по исходным цветам: усиление зелёного красит футболку
-    paint_chain = build_filters("", params, chroma)
+    paint_chain = build_filters("", params, chroma, wb_gains)
     border_msk = int(round(border / 100.0 * 20))
 
     folder = Path(tempfile.mkdtemp(prefix="krasivo-seg-"))
@@ -2034,8 +2020,9 @@ def _process_impl(src: Path, opts: dict, log=print, on_progress=None, on_stage=N
 
     preset = opts.get("preset", "hosting")
     params = opts.get("enhance_params") or {}
+    wb_gains = opts.get("wb_gains")
     chroma = bool(opts.get("chroma"))
-    has_enhance = chroma or any(int(params.get(key, 0) or 0) for key in ENHANCE_PARAMS)
+    has_enhance = (chroma or color_grade.has_grading(params, wb_gains))
     container = CONTAINERS.get(opts.get("format") or "MP4", "mp4") if preset == "convert" else "mp4"
     height = RESOLUTIONS.get(opts.get("resolution", "Как в исходнике"), 0)
     encoder = ENCODERS.get(opts.get("encoder", "GPU (NVENC) — быстро"), "nvenc")
@@ -2166,7 +2153,8 @@ def _process_impl(src: Path, opts: dict, log=print, on_progress=None, on_stage=N
     # по которой это решено; прочие кодирования — как в 3.24.5
     scale = _scale_filter(height, _display_height(info) if copy_streams else info["height"])
     scan_step = scan_filter(info, scan)
-    filters = build_filters(",".join(x for x in (scan_step, scale) if x), params, chroma)
+    filters = build_filters(",".join(x for x in (scan_step, scale) if x), params, chroma,
+                            wb_gains)
     if cuts:
         if len(cuts) == 1:
             log(f"  вырезка {cuts[0][0]:.2f}–{cuts[0][1]:.2f} с, "
@@ -2182,7 +2170,8 @@ def _process_impl(src: Path, opts: dict, log=print, on_progress=None, on_stage=N
             feather=max(0.0, float(opts.get("mask_feather", 7) or 0)),
             border=int(opts.get("mask_border", 0) or 0),
             mask_mode=mask_mode, mask_effort=mask_effort, scan=scan,
-            chunks=chunks, audio_ranges=chunks, masked=dynamic_mask)
+            chunks=chunks, audio_ranges=chunks, masked=dynamic_mask,
+            wb_gains=wb_gains)
     if dynamic_mask and opts.get("pipeline") and duration > SEGMENT_SECONDS * 1.4:
         log("  длинное видео — запускаю конвейер по кускам…")
         return _process_segmented(src, dst, info, duration, kbps, encoder, container,
@@ -2193,7 +2182,7 @@ def _process_impl(src: Path, opts: dict, log=print, on_progress=None, on_stage=N
                                   feather=max(0.0, float(opts.get("mask_feather", 7) or 0)),
                                   border=int(opts.get("mask_border", 0) or 0),
                                   mask_mode=mask_mode, mask_effort=mask_effort,
-                                  scan=scan)
+                                  scan=scan, wb_gains=wb_gains)
     mask_report = report
     background_report = report
     encode_report = report
@@ -2271,7 +2260,7 @@ def _process_impl(src: Path, opts: dict, log=print, on_progress=None, on_stage=N
                                       border=border, model=model, deinterlace=deint)
         target_w, target_h = _dims(info, height)
         mask_built = bool(ok)
-        if ok and not _build_fill_image(src, build_filters("", params, chroma), fill_png,
+        if ok and not _build_fill_image(src, build_filters("", params, chroma, wb_gains), fill_png,
                                         size=(target_w, target_h),
                                         color=opts.get("fill_color"),
                                         flat=True):
