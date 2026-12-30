@@ -26,6 +26,12 @@ import color_grade
 
 # Ширина, в которой считается маска: чем мельче, тем грубее её край.
 MASK_WIDTH = 720
+"""Ширина служебной маски фона."""
+
+# Локальной коррекции не нужна точная альфа: RVM даёт мягкий силуэт,
+# которого достаточно для плавного перехода цвета. 320×180 считается в
+# несколько раз быстрее полноразмерной маски и потом поднимается bilinear.
+PERSON_MASK_WIDTH = 320
 SEGMENT_SECONDS = 120.0
 
 # Способы динамической маски. background — модель фона (по выборке кадров),
@@ -69,7 +75,14 @@ PRESETS = {
 TARGETS_MB = {"hosting": 5 * 1024.0, "telegram": 500.0}
 SUFFIXES = {"mp4": "АР", "hosting": "YT", "telegram": "ТГ"}
 
-RESOLUTIONS = {"Как в исходнике": 0, "1080p": 1080, "720p": 720, "480p": 480}
+RESOLUTIONS = {
+    "Как в исходнике": 0,
+    "2160p (4K UHD)": 2160,
+    "1440p (2K QHD)": 1440,
+    "1080p": 1080,
+    "720p": 720,
+    "480p": 480,
+}
 ENCODERS = {"GPU (NVENC) — быстро": "nvenc", "CPU (x264) — качественнее": "cpu"}
 CONTAINERS = {"MP4": "mp4", "MOV": "mov", "MKV": "mkv", "AVI": "avi", "WebM": "webm"}
 SCANS = ("Прогрессивная", "Верхнее поле первым", "Нижнее поле первым")
@@ -356,6 +369,39 @@ def plan_target(duration: float, target_mb: float, source_kbps: int = 0) -> dict
             "expected_mb": expected_mb, "target_mb": target_mb}
 
 
+def normalize_passes(value, target_mb: float = 0) -> int:
+    """Сколько полных проходов разрешено при подборе под размер.
+
+    Ровно 1 или 2. Без цели по размеру (в том числе при ручном битрейте)
+    повторять кодирование незачем — всегда один проход.
+    """
+    if not target_mb:
+        return 1
+    try:
+        number = int(value or 1)
+    except (TypeError, ValueError):
+        number = 1
+    return 2 if number >= 2 else 1
+
+
+def encoding_stage(passes: int, index: int) -> str:
+    """Подпись этапа кодирования с видимым номером прохода."""
+    return (f"{STAGES[2]} · проход {index} из {passes}"
+            if passes > 1 else STAGES[2])
+
+
+def manual_bitrate(value) -> int | None:
+    """Ручной битрейт из настроек или None, если поле означает «Авто»."""
+    raw = str(value if value is not None else "").strip().replace(",", ".")
+    if not raw.replace(".", "", 1).isdigit():
+        return None
+    try:
+        number = int(float(raw))
+    except ValueError:
+        return None
+    return number if number > 0 else None
+
+
 def normalize_cut(cut, duration: float) -> tuple[float, float] | None:
     """Границы выреза из настроек: (начало, конец) в секундах или None."""
     if not cut:
@@ -424,7 +470,7 @@ def kept_chunks(cut, duration: float) -> list[tuple[float, float]]:
 
 
 def _scale_filter(height: int, src_height: int) -> str:
-    if not height or height >= src_height:
+    if not height or height == src_height:
         return ""
     return f"scale=-2:{height}:flags=lanczos"
 
@@ -439,7 +485,21 @@ def _display_height(info: dict) -> int:
 
 def _dims(info: dict, height: int) -> tuple[int, int]:
     width, src_height = info["width"], info["height"]
-    if height and height < src_height:
+    if height and height != src_height:
+        return max(2, round(width * height / src_height / 2) * 2), height
+    return width, src_height
+
+
+def _render_dims(info: dict, height: int) -> tuple[int, int]:
+    """Размер кадра после масштаба с учётом поворота телефона.
+
+    FFmpeg по умолчанию сам поворачивает кадр по метаданным, поэтому для
+    маски и финального scales нужна именно отображаемая ширина/высота.
+    """
+    width, src_height = info["width"], info["height"]
+    if int(info.get("rotation") or 0) % 180 == 90:
+        width, src_height = src_height, width
+    if height and height != src_height:
         return max(2, round(width * height / src_height / 2) * 2), height
     return width, src_height
 
@@ -1453,7 +1513,7 @@ def _filters(scale: str, enhance: str) -> str:
 
 
 def build_filters(scale: str, params: dict | None, chroma: bool = False,
-                  wb_gains=None) -> str:
+                  wb_gains=None, studio: dict | None = None) -> str:
     """Масштаб + общая цветокоррекция (цвет, свет, каналы, баланс белого).
 
     Сама математика живёт в color_grade.py — один и тот же фильтр получают
@@ -1462,7 +1522,7 @@ def build_filters(scale: str, params: dict | None, chroma: bool = False,
     parts: list[str] = []
     if scale:
         parts.append(scale)
-    color = color_grade.build_color_filters(params, wb_gains)
+    color = color_grade.build_color_filters(params, wb_gains, studio)
     if color:
         parts.append(color)
     return ",".join(parts)
@@ -1494,12 +1554,13 @@ def preview_name(src: Path, opts: dict) -> str:
         label = opts.get("audio_format") or AUDIO_DEFAULT_FORMAT
         spec = AUDIO_FORMATS.get(label) or AUDIO_FORMATS[AUDIO_DEFAULT_FORMAT]
         return unique_output(src.with_name(src.stem + "." + spec["ext"])).name
-    target = float(opts.get("target_mb") or TARGETS_MB.get(preset, 0) or 0)
-    manual = opts.get("bitrate_kbps")
+    manual = manual_bitrate(opts.get("bitrate_kbps"))
+    target = 0.0 if manual else float(
+        opts.get("target_mb") or TARGETS_MB.get(preset, 0) or 0)
     cuts = _opts_cuts(opts, duration)
     planned = duration - sum(end - start for start, end in cuts)
     if manual:
-        kbps = int(manual)
+        kbps = manual
     elif target:
         kbps = plan_target(planned, target, info["bitrate"])["video_kbps"]
     else:
@@ -1789,23 +1850,25 @@ def _process_segmented(src: Path, dst: Path, info: dict, duration: float, kbps: 
                        chunks: list[tuple[float, float]] | None = None,
                        audio_ranges: list[tuple[float, float]] | None = None,
                        masked: bool = True,
-                       wb_gains=None) -> dict:
+                       wb_gains=None, studio: dict | None = None,
+                       passes: int = 1) -> dict:
     """Куски по 2 минуты: маска следующего считается, пока кодируется текущий."""
     from concurrent.futures import ThreadPoolExecutor
 
     report = report or (lambda _v: None)
     stage = stage or (lambda _n: None)
+    passes = normalize_passes(passes, target_mb)
     fps = info["fps"] or 25.0
     target_w, target_h = _dims(info, height)
     mask_h = max(2, round(MASK_WIDTH * info["height"] / max(info["width"], 1) / 2) * 2)
     chain = build_filters(
         ",".join(x for x in (scan_filter(info, scan),
                              _scale_filter(height, info["height"])) if x),
-        params, chroma, wb_gains)
+        params, chroma, wb_gains, studio)
     deint = deinterlace_filter(info) if scan == "progressive" else ""
     # цвет заливки берём с кадра после улучшений (как его увидит зритель),
     # а маску считаем по исходным цветам: усиление зелёного красит футболку
-    paint_chain = build_filters("", params, chroma, wb_gains)
+    paint_chain = build_filters("", params, chroma, wb_gains, studio)
     border_msk = int(round(border / 100.0 * 20))
 
     folder = Path(tempfile.mkdtemp(prefix="krasivo-seg-"))
@@ -1840,12 +1903,15 @@ def _process_segmented(src: Path, dst: Path, info: dict, duration: float, kbps: 
     mask_done = [0.0] * count if masked else []
     encode_done = [0.0] * count
     last_progress = -1.0
+    pass_base = 0.0
+    pass_span = 100.0
 
     def emit_progress() -> None:
         nonlocal last_progress
         with progress_lock:
             done = setup_done + sum(mask_done) + sum(encode_done)
             value = min(99.0, done / max(total_units, 1.0) * 100.0)
+            value = pass_base + value * pass_span / 100.0
             if value <= last_progress:
                 return
             last_progress = value
@@ -1925,9 +1991,13 @@ def _process_segmented(src: Path, dst: Path, info: dict, duration: float, kbps: 
         return path if ok else None
 
     current = kbps
-    attempt = 0
-    while True:
-        attempt += 1
+    for attempt in range(1, passes + 1):
+        pass_base = 100.0 * (attempt - 1) / passes
+        pass_span = 100.0 / passes
+        pass_label = encoding_stage(passes, attempt)
+        if masked:
+            mask_done = [0.0] * count
+        encode_done = [0.0] * count
         job_control.checkpoint()
         parts: list[Path] = []
         if custom_chunks:
@@ -1935,6 +2005,7 @@ def _process_segmented(src: Path, dst: Path, info: dict, duration: float, kbps: 
         else:
             log(f"  конвейер: {count} кусков по {step / 60:.1f} мин, {current} кбит/с")
         if masked:
+            stage(STAGES[1])
             with ThreadPoolExecutor(max_workers=2) as pool:
                 future = pool.submit(build_mask, 0)
                 for index, (start, length) in enumerate(chunks):
@@ -1944,7 +2015,7 @@ def _process_segmented(src: Path, dst: Path, info: dict, duration: float, kbps: 
                         future = pool.submit(build_mask, index + 1)
                     if mask_path is None:
                         raise RuntimeError("маска не построилась")
-                    stage(STAGES[2])
+                    stage(pass_label)
                     part = folder / f"part{index}.{container}"
                     _encode_segment(src, part, start, length, target_w, target_h, mask_path,
                                     mask_h, fill, fps, encoder, current, container, chain,
@@ -1957,7 +2028,7 @@ def _process_segmented(src: Path, dst: Path, info: dict, duration: float, kbps: 
         else:
             for index, (start, length) in enumerate(chunks):
                 job_control.checkpoint()
-                stage(STAGES[2])
+                stage(pass_label)
                 part = folder / f"part{index}.{container}"
                 _encode_plain_segment(src, part, start, length, target_w, target_h,
                                       encoder, current, container, chain, scan,
@@ -1968,7 +2039,6 @@ def _process_segmented(src: Path, dst: Path, info: dict, duration: float, kbps: 
                 emit_progress()
         video_only = folder / f"video.{container}"
         _concat_video(parts, video_only)
-        stage(STAGES[3])
         if audio_ranges is not None:
             if info.get("acodec"):
                 _mux_audio_cut(video_only, src, dst, container, audio_ranges)
@@ -1980,10 +2050,15 @@ def _process_segmented(src: Path, dst: Path, info: dict, duration: float, kbps: 
             part.unlink(missing_ok=True)
         video_only.unlink(missing_ok=True)
         size = dst.stat().st_size
-        if not target_mb or size <= target_mb * 1024 * 1024 * 0.98 or attempt >= 3:
+        if target_mb:
+            report(pass_base + pass_span)
+            stage(STAGES[3])
+        if (not target_mb or size <= target_mb * 1024 * 1024 * 0.98
+                or attempt >= passes):
             break
         over = size / (target_mb * 1024 * 1024)
-        log(f"    вышло {size / 1024 / 1024:.0f} МБ — многовато, пережимаю…")
+        log(f"    вышло {size / 1024 / 1024:.0f} МБ — многовато, "
+            f"запускаю проход {attempt + 1} из {passes}…")
         current = int(current / over * 0.95)
     for leftover in folder.glob("*"):
         leftover.unlink(missing_ok=True)
@@ -2021,17 +2096,23 @@ def _process_impl(src: Path, opts: dict, log=print, on_progress=None, on_stage=N
     preset = opts.get("preset", "hosting")
     params = opts.get("enhance_params") or {}
     wb_gains = opts.get("wb_gains")
+    studio = opts.get("studio_grade") or opts.get("studio")
     chroma = bool(opts.get("chroma"))
-    has_enhance = (chroma or color_grade.has_grading(params, wb_gains))
+    has_enhance = (chroma or color_grade.has_grading(params, wb_gains, studio))
     container = CONTAINERS.get(opts.get("format") or "MP4", "mp4") if preset == "convert" else "mp4"
     height = RESOLUTIONS.get(opts.get("resolution", "Как в исходнике"), 0)
     encoder = ENCODERS.get(opts.get("encoder", "GPU (NVENC) — быстро"), "nvenc")
     scan = SCAN_CODES.get(opts.get("scan", SCANS[0]), "progressive")
-    manual = opts.get("bitrate_kbps")
+    manual = manual_bitrate(opts.get("bitrate_kbps"))
 
     info = probe_video(src)
     duration = max(float(info["duration"]), 0.1)
-    target_mb = float(opts.get("target_mb") or TARGETS_MB.get(preset, 0) or 0)
+    # Ручной битрейт и цель по размеру — взаимоисключающие режимы.
+    # При ручном битрейте размер всегда «Авто»: цель не берём ни из полей,
+    # ни из пресета, повторных проходов под размер нет.
+    target_mb = 0.0 if manual else float(
+        opts.get("target_mb") or TARGETS_MB.get(preset, 0) or 0)
+    passes = normalize_passes(opts.get("passes"), target_mb)
     cuts = _opts_cuts(opts, duration)
     chunks = kept_chunks(cuts, duration)
     out_duration = max(0.01, sum(length for _start, length in chunks))
@@ -2090,7 +2171,7 @@ def _process_impl(src: Path, opts: dict, log=print, on_progress=None, on_stage=N
 
     plan = None
     if manual:
-        kbps = max(MIN_VIDEO_KBPS, min(MAX_VIDEO_KBPS, int(manual)))
+        kbps = max(MIN_VIDEO_KBPS, min(MAX_VIDEO_KBPS, manual))
     elif target_mb:
         plan = plan_target(out_duration, target_mb, info["bitrate"])
         kbps = plan["video_kbps"]
@@ -2111,17 +2192,37 @@ def _process_impl(src: Path, opts: dict, log=print, on_progress=None, on_stage=N
     mask_effort = opts.get("mask_effort") or MASK_EFFORT_NORMAL
     if mask_effort not in MASK_EFFORTS:
         mask_effort = MASK_EFFORT_NORMAL
-    # копировать нельзя, если выбрано разрешение меньше исходного (высота — как
-    # на экране: повёрнутое видео с телефона ffmpeg кодирует уже повёрнутым)
+    person_grade = (opts.get("person_grade")
+                    if isinstance(opts.get("person_grade"), dict) else None)
+    if person_grade and not color_grade.has_grading(
+            person_grade.get("enhance"), person_grade.get("wb_gains"),
+            person_grade.get("studio")):
+        person_grade = None
+    if person_grade and cuts:
+        raise RuntimeError(
+            "Локальная коррекция по эталону пока не поддерживает обрезку "
+            "фрагментов. Уберите вырезку или выключите локальную коррекцию.")
+    if person_grade and dynamic_mask:
+        raise RuntimeError(
+            "Локальная коррекция по эталону пока несовместима с динамической "
+            "или статической маской фона. Выключите одну из функций.")
+    if person_grade and scan != "progressive":
+        raise RuntimeError(
+            "Локальная коррекция по эталону пока работает только с "
+            "прогрессивной развёрткой. Выберите «Прогрессивная».")
+    # копировать нельзя, если выбрано другое разрешение (высота — как на
+    # экране: повёрнутое видео с телефона ffmpeg кодирует уже повёрнутым).
+    # Масштаб теперь работает в обе стороны, включая 2K/4K-апскейл.
     needs_scale = bool(_scale_filter(height, _display_height(info)))
-    copy_ok = (not has_enhance and not dynamic_mask and not manual and not cuts
+    copy_ok = (not has_enhance and not person_grade and not dynamic_mask
+               and not manual and not cuts
                and info["vcodec"] in MP4_SAFE_V
                and info["acodec"] in MP4_SAFE_A and audio_supported
                and (preset == "mp4" or bool(target_mb and
                                             info["size"] <= target_mb * 1024 * 1024 * 0.97)))
     can_copy = copy_ok and not needs_scale
-    # 3.24.5 скопировал бы этот файл, а теперь он кодируется только ради
-    # уменьшения: берём те же дорожки, что взяло бы копирование
+    # 3.24.5 скопировал бы этот файл, а теперь он кодируется ради смены
+    # разрешения: берём те же дорожки, что взяло бы копирование
     copy_streams = copy_ok and needs_scale
 
     # 1. Копия потоков: монтаж или файл уже укладывается в цель
@@ -2149,12 +2250,12 @@ def _process_impl(src: Path, opts: dict, log=print, on_progress=None, on_stage=N
         encoder = "cpu"
 
     # 2. Кодирование
-    # файл кодируется только ради уменьшения — масштаб от той же высоты на экране,
-    # по которой это решено; прочие кодирования — как в 3.24.5
+    # файл кодируется ради смены разрешения — масштаб от той же высоты на
+    # экране, по которой это решено; прочие кодирования — как в 3.24.5
     scale = _scale_filter(height, _display_height(info) if copy_streams else info["height"])
     scan_step = scan_filter(info, scan)
     filters = build_filters(",".join(x for x in (scan_step, scale) if x), params, chroma,
-                            wb_gains)
+                            wb_gains, studio)
     if cuts:
         if len(cuts) == 1:
             log(f"  вырезка {cuts[0][0]:.2f}–{cuts[0][1]:.2f} с, "
@@ -2171,7 +2272,7 @@ def _process_impl(src: Path, opts: dict, log=print, on_progress=None, on_stage=N
             border=int(opts.get("mask_border", 0) or 0),
             mask_mode=mask_mode, mask_effort=mask_effort, scan=scan,
             chunks=chunks, audio_ranges=chunks, masked=dynamic_mask,
-            wb_gains=wb_gains)
+            wb_gains=wb_gains, studio=studio, passes=passes)
     if dynamic_mask and opts.get("pipeline") and duration > SEGMENT_SECONDS * 1.4:
         log("  длинное видео — запускаю конвейер по кускам…")
         return _process_segmented(src, dst, info, duration, kbps, encoder, container,
@@ -2182,10 +2283,10 @@ def _process_impl(src: Path, opts: dict, log=print, on_progress=None, on_stage=N
                                   feather=max(0.0, float(opts.get("mask_feather", 7) or 0)),
                                   border=int(opts.get("mask_border", 0) or 0),
                                   mask_mode=mask_mode, mask_effort=mask_effort,
-                                  scan=scan, wb_gains=wb_gains)
+                                  scan=scan, wb_gains=wb_gains, studio=studio,
+                                  passes=passes)
     mask_report = report
     background_report = report
-    encode_report = report
     if dynamic_mask:
         need_model = (not static_mask
                       and mask_mode in (MASK_BACKGROUND, MASK_MEDIAPIPE))
@@ -2199,9 +2300,6 @@ def _process_impl(src: Path, opts: dict, log=print, on_progress=None, on_stage=N
 
         def mask_report(value: float) -> None:
             report(mask_lo + (mask_hi - mask_lo) * float(value) / 100.0)
-
-        def encode_report(value: float) -> None:
-            report(50.0 + 50.0 * float(value) / 100.0)
 
     mask_raw = None
     fill_png = None
@@ -2260,7 +2358,7 @@ def _process_impl(src: Path, opts: dict, log=print, on_progress=None, on_stage=N
                                       border=border, model=model, deinterlace=deint)
         target_w, target_h = _dims(info, height)
         mask_built = bool(ok)
-        if ok and not _build_fill_image(src, build_filters("", params, chroma, wb_gains), fill_png,
+        if ok and not _build_fill_image(src, build_filters("", params, chroma, wb_gains, studio), fill_png,
                                         size=(target_w, target_h),
                                         color=opts.get("fill_color"),
                                         flat=True):
@@ -2272,67 +2370,135 @@ def _process_impl(src: Path, opts: dict, log=print, on_progress=None, on_stage=N
             if mask_built and mask_raw is not None:
                 mask_raw.unlink(missing_ok=True)
             raise RuntimeError("маску или заливку построить не удалось")
-    stage(STAGES[2])
-    attempt = 0
-    while True:
-        attempt += 1
-        job_control.checkpoint()
-        # kbps уже пересчитан после прошлой попытки (с запасом 0.95) —
-        # второй множитель 0.9**(attempt-1) снижал битрейт дважды
-        current = kbps
-        if mask_raw is not None:
-            w, h = _dims(info, height)
-            fps = info["fps"] or 25.0
-            chain = filters or "null"
-            mask_chain = f"scale={w}:{h}:flags=bilinear"
-            if feather > 0:
-                mask_chain += f",gblur=sigma={feather * h / 1080:.2f}"
-            args = ["-i", str(src),
-                    "-f", "rawvideo", "-pix_fmt", "gray", "-s", f"{MASK_WIDTH}x{mask_h}",
-                    "-r", f"{fps}", "-i", str(mask_raw),
-                    "-loop", "1", "-framerate", f"{fps}", "-i", str(fill_png),
-                    "-filter_complex",
-                    f"[1:v]{mask_chain},format=gray[m];"
-                    f"[2:v]format=rgba[g];"
-                    f"[g][m]alphamerge[ga];[0:v]{chain}[base];"
-                    f"[base][ga]overlay=0:0:format=auto:shortest=1[v]",
-                    "-map", "[v]", "-map", "0:a:0?"]
-            args += _encoder_args(encoder, current, container, scan)
-            args += (["-c:a", "libopus", "-b:a", "128k"] if container == "webm"
-                     else ["-c:a", "aac", "-b:a", f"{AUDIO_KBPS}k"])
-            args += ["-t", f"{duration:.3f}"]
-        else:
-            args = ["-i", str(src)]
-            if copy_streams:
-                # те же дорожки, что у копирования (первые видео и звук), а не
-                # выбор ffmpeg «по умолчанию»; прочие перекодирования — как раньше
-                args += ["-map", "0:v:0", "-map", "0:a:0?"]
-            if filters:
-                args += ["-vf", filters]
-            args += _encoder_args(encoder, current, container, scan)
-            args += _audio_args(container)
-        if container in ("mp4", "mov"):
-            args += ["-movflags", "+faststart"]
-        args += ["-pix_fmt", "yuv420p", str(dst)]
-        log(f"  кодирую ({'GPU' if encoder == 'nvenc' else 'CPU'}, {container.upper()}): "
-            f"{current} кбит/с, {_label(height, info['height'])}, попытка {attempt}…")
-        _run_with_progress(args, duration, encode_report, 100.0,
-                           on_time=opts.get("on_time"))
-        stage(STAGES[3])
-        size = dst.stat().st_size
-        if not target_mb or size <= target_mb * 1024 * 1024 * 0.98 or attempt >= 3:
-            break
-        over = size / (target_mb * 1024 * 1024)
-        log(f"    вышло {size / 1024 / 1024:.0f} МБ — многовато, пережимаю…")
-        kbps = int(current / over * 0.95)
-    report(100.0)
-    for temp in (mask_raw, fill_png):
-        if temp is None:
-            continue
-        try:
-            temp.unlink()
-        except OSError:
-            pass
+    person_mask_path = None
+    person_mask_span = 22.0
+    render_w, render_h = _render_dims(info, height)
+    try:
+        if person_grade:
+            import color_person as cperson
+
+            mask_h = max(16, round(PERSON_MASK_WIDTH * render_h
+                                   / max(render_w, 1) / 2) * 2)
+            fd, name = tempfile.mkstemp(prefix="krasivo-person-", suffix=".mkv")
+            os.close(fd)
+            person_mask_path = Path(name)
+            stage(STAGES[1])
+            log("  считаю маску человека RVM по кадрам "
+                "(локальная коррекция идёт дольше)…")
+
+            def person_mask_report(value: float) -> None:
+                report(person_mask_span * max(0.0, min(100.0, float(value))) / 100.0)
+
+            cperson.build_person_track(
+                src, person_mask_path, PERSON_MASK_WIDTH, mask_h,
+                info["fps"] or 25.0, duration, _ffmpeg(), log=log,
+                progress=person_mask_report, cancel=job_control.is_stopped)
+            job_control.checkpoint()
+            report(person_mask_span)
+        encode_start = (person_mask_span if person_grade
+                        else 50.0 if dynamic_mask else 0.0)
+        encode_span = (100.0 - encode_start) / passes
+        for attempt in range(1, passes + 1):
+            job_control.checkpoint()
+            # kbps уже пересчитан после прошлого прохода (с запасом 0.95)
+            current = kbps
+            pass_base = encode_start + (attempt - 1) * encode_span
+            pass_label = encoding_stage(passes, attempt)
+            stage(pass_label)
+
+            def pass_report(value: float, base: float = pass_base,
+                            span: float = encode_span) -> None:
+                report(base + span * float(value) / 100.0)
+
+            if person_grade and person_mask_path is not None:
+                w, h = _render_dims(info, height)
+                fps = info["fps"] or 25.0
+                chain = ",".join(x for x in (scan_step, scale) if x)
+                background_color = build_filters(
+                    "", params, chroma, wb_gains, studio)
+                p_params = person_grade.get("enhance") or {}
+                p_color = build_filters(
+                    "", p_params, False, person_grade.get("wb_gains"),
+                    person_grade.get("studio"))
+                prefix = f"{chain}," if chain else ""
+                bg_part = (f"{background_color},format=gbrp"
+                           if background_color else "format=gbrp")
+                p_part = f"{p_color},format=gbrp" if p_color else "format=gbrp"
+                # maskedmerge работает корректно только с одинаковым форматом
+                # всех трёх входов. После выхода возвращаем обычный RGB:
+                # иначе итоговый кадр может получиться серым.
+                graph = (
+                    f"[0:v]{prefix}format=gbrp,split=2[b][p];"
+                    f"[b]{bg_part}[bg];"
+                    f"[p]{p_part}[pp];"
+                    f"[1:v]format=gray,scale={w}:{h}:flags=bilinear,"
+                    f"format=gbrp[m];"
+                    f"[bg][pp][m]maskedmerge,format=rgb24[v]"
+                )
+                args = ["-i", str(src), "-i", str(person_mask_path),
+                        "-filter_complex", graph,
+                        "-map", "[v]", "-map", "0:a:0?"]
+                args += _encoder_args(encoder, current, container, scan)
+                args += _audio_args(container)
+                args += ["-t", f"{duration:.3f}"]
+            elif mask_raw is not None:
+                w, h = _dims(info, height)
+                fps = info["fps"] or 25.0
+                chain = filters or "null"
+                mask_chain = f"scale={w}:{h}:flags=bilinear"
+                if feather > 0:
+                    mask_chain += f",gblur=sigma={feather * h / 1080:.2f}"
+                args = ["-i", str(src),
+                        "-f", "rawvideo", "-pix_fmt", "gray", "-s", f"{MASK_WIDTH}x{mask_h}",
+                        "-r", f"{fps}", "-i", str(mask_raw),
+                        "-loop", "1", "-framerate", f"{fps}", "-i", str(fill_png),
+                        "-filter_complex",
+                        f"[1:v]{mask_chain},format=gray[m];"
+                        f"[2:v]format=rgba[g];"
+                        f"[g][m]alphamerge[ga];[0:v]{chain}[base];"
+                        f"[base][ga]overlay=0:0:format=auto:shortest=1[v]",
+                        "-map", "[v]", "-map", "0:a:0?"]
+                args += _encoder_args(encoder, current, container, scan)
+                args += _audio_args(container)
+                args += ["-t", f"{duration:.3f}"]
+            else:
+                args = ["-i", str(src)]
+                if copy_streams:
+                    # те же дорожки, что у копирования (первые видео и звук), а не
+                    # выбор ffmpeg «по умолчанию»; прочие перекодирования — как раньше
+                    args += ["-map", "0:v:0", "-map", "0:a:0?"]
+                if filters:
+                    args += ["-vf", filters]
+                args += _encoder_args(encoder, current, container, scan)
+                args += _audio_args(container)
+            if container in ("mp4", "mov"):
+                args += ["-movflags", "+faststart"]
+            args += ["-pix_fmt", "yuv420p", str(dst)]
+            log(f"  кодирую ({'GPU' if encoder == 'nvenc' else 'CPU'}, {container.upper()}): "
+                f"{current} кбит/с, {_label(height, info['height'])}, "
+                f"проход {attempt} из {passes}…")
+            _run_with_progress(args, duration, pass_report, 100.0,
+                               on_time=opts.get("on_time"))
+            report(pass_base + encode_span)
+            if target_mb:
+                stage(STAGES[3])
+            size = dst.stat().st_size
+            if (not target_mb or size <= target_mb * 1024 * 1024 * 0.98
+                    or attempt >= passes):
+                break
+            over = size / (target_mb * 1024 * 1024)
+            log(f"    вышло {size / 1024 / 1024:.0f} МБ — многовато, "
+                f"запускаю проход {attempt + 1} из {passes}…")
+            kbps = int(current / over * 0.95)
+        report(100.0)
+    finally:
+        for temp in (mask_raw, fill_png, person_mask_path):
+            if temp is None:
+                continue
+            try:
+                temp.unlink()
+            except OSError:
+                pass
     actual = int(dst.stat().st_size * 8 / duration / 1000)
     # «свой размер» и конвертация: в имени — фактический битрейт, а не заданный
     if preset in ("convert", "custom") and src.suffix.lower().lstrip(".") == container:
@@ -2514,6 +2680,20 @@ def selftest_mask() -> str:
     if kept > 40:
         raise RuntimeError(f"маска заливает движущийся предмет ({kept})")
     return f"маска: {count} кадров за {elapsed:.1f} с, фон залит, предмет цел — OK"
+
+
+def selftest_resolution() -> str:
+    """Проверка новых пресетов 2K/4K и масштабирования в обе стороны."""
+    try:
+        assert RESOLUTIONS["2160p (4K UHD)"] == 2160
+        assert RESOLUTIONS["1440p (2K QHD)"] == 1440
+        assert _scale_filter(2160, 720) == "scale=-2:2160:flags=lanczos"
+        assert _scale_filter(720, 2160) == "scale=-2:720:flags=lanczos"
+        assert _dims({"width": 1280, "height": 720}, 1440) == (2560, 1440)
+        assert _dims({"width": 1280, "height": 720}, 2160) == (3840, 2160)
+        return "разрешения: 1440p (2K QHD), 2160p (4K UHD), Lanczos вверх/вниз — ок"
+    except Exception as exc:                           # noqa: BLE001
+        return f"разрешения: ОШИБКА ({exc})"
 
 
 def selftest_cut() -> str:

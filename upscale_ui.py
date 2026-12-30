@@ -22,6 +22,7 @@ from tkinterdnd2 import DND_FILES
 
 import audio_core as core
 import color_grade as cgrade
+import color_studio as cstudio
 import free_models as fm
 import upscale_core as uc
 import video_core as vcore
@@ -96,6 +97,7 @@ class EnhancerPage:
         self.result_path: Path | None = None
         self.color_params: dict[str, int] = {key: 0 for key in cgrade.ENHANCE_PARAMS}
         self.wb_gains: tuple[float, float, float] | None = None
+        self.studio_grade = cstudio.fresh()
         self._color_programmatic = False
         self._color_pick_mode = False
         self._color_open = False
@@ -171,6 +173,8 @@ class EnhancerPage:
         self.lbl_position.configure(text=self._t("Момент для сравнения", "Compare at"))
         self.lbl_color_title.configure(text=self._t("Цвет и свет", "Colour & light"))
         self.btn_color_reset.configure(text=self._t("Сбросить", "Reset"))
+        if hasattr(self, "btn_color_studio"):
+            self.btn_color_studio.configure(text=self._t("Цветокоррекция…", "Color grading…"))
         self.lbl_color_sub.configure(text=self._t(
             "Слева оригинал не меняется. Поправки применяются к улучшенному кадру справа и ко всему видео.",
             "The original on the left stays untouched. Corrections apply to the enhanced frame on the right and to the whole video."))
@@ -371,6 +375,8 @@ class EnhancerPage:
         self.btn_full.pack(side="left", padx=(10, 0))
         self.btn_color = self._button(btns, "Цвет и свет ▸", self._toggle_color_panel)
         self.btn_color.pack(side="left", padx=(10, 0))
+        self.btn_color_studio = self._button(btns, "Цветокоррекция…", self._open_color_studio)
+        self.btn_color_studio.pack(side="left", padx=(10, 0))
         self.btn_batch = self._button(btns, "Пакетная очередь…", self._show_batch)
         self.btn_batch.pack(side="left", padx=(10, 0))
         Tooltip(self.btn_preview, self._t(
@@ -382,10 +388,15 @@ class EnhancerPage:
         Tooltip(self.btn_color, self._t(
             "Открыть поправки цвета и света: температура, оттенок, насыщенность, экспозиция, контраст, света, тени, белые, чёрные и баланс белого по точке.",
             "Open colour and light corrections: temperature, tint, saturation, exposure, contrast, highlights, shadows, whites, blacks and click white balance."))
+        Tooltip(self.btn_color_studio, self._t(
+            "Открыть большое окно цветокоррекции: колёса, кривые, HSL, scopes и кадр «до/после».",
+            "Open the full color grading window: wheels, curves, HSL, scopes and before/after."))
         self.btn_stop = self._button(btns, "Остановить", self._cancel_job, "danger")
         self.btn_discard = self._button(btns, "Отменить без сохранения", self._discard_job)
         self.btn_open_video = self._button(btns, "Открыть видео", self._open_result)
         self.btn_open_folder = self._button(btns, "Открыть папку", self._open_folder)
+        self.btn_to_video = self._button(btns, self._t("В «Видео» →", "To Video →"),
+                                         self.to_video)
         self._open_shown = False
         self._stop_shown = False
         self._build_color_drawer()
@@ -580,6 +591,7 @@ class EnhancerPage:
                 "free_model": self.free_key,
                 "color": {key: int(self.color_params.get(key, 0)) for key in cgrade.ENHANCE_PARAMS},
                 "wb_gains": list(self.wb_gains) if self.wb_gains else None,
+                "studio": cstudio.clone(self.studio_grade),
                 "color_open": bool(self._color_open)}
 
     def load_settings(self, data: dict) -> None:
@@ -600,6 +612,7 @@ class EnhancerPage:
                 except (TypeError, ValueError):
                     self.color_params[k] = 0
         self.wb_gains = cgrade.clean_wb_gains(data.get("wb_gains"))
+        self.studio_grade = cstudio.clean(data.get("studio"))
         self._color_pick_mode = False
         self._refresh_color_controls()
         self._refresh_model_availability()
@@ -639,6 +652,7 @@ class EnhancerPage:
             self._redraw_view()
         self.color_params = {key: 0 for key in cgrade.ENHANCE_PARAMS}
         self.wb_gains = None
+        self.studio_grade = cstudio.fresh()
         self._color_pick_mode = False
         self._refresh_color_controls()
         self._refresh_color_button()
@@ -648,7 +662,7 @@ class EnhancerPage:
     def _refresh_color_button(self) -> None:
         if not hasattr(self, "btn_color"):
             return
-        active = cgrade.has_grading(self.color_params, self.wb_gains)
+        active = cgrade.has_grading(self.color_params, self.wb_gains, self.studio_grade)
         arrow = "▾" if self._color_open else "▸"
         dot = "  ●" if active else ""
         self.btn_color.configure(text=self._t("Цвет и свет", "Colour & light") + f" {arrow}{dot}")
@@ -676,8 +690,15 @@ class EnhancerPage:
                 state="normal" if active and not busy else "disabled",
                 fg=ACCENT_HOVER if active else MUTED)
             self.btn_color_reset.configure(
-                state="normal" if not busy and (active or cgrade.has_grading(self.color_params)) else "disabled",
-                fg=TEXT if (active or cgrade.has_grading(self.color_params)) and not busy else MUTED)
+                state="normal" if not busy and (active or cgrade.has_grading(
+                    self.color_params, None, self.studio_grade)) else "disabled",
+                fg=TEXT if (active or cgrade.has_grading(
+                    self.color_params, None, self.studio_grade)) and not busy else MUTED)
+            if hasattr(self, "btn_color_studio"):
+                self.btn_color_studio.configure(
+                    state="normal" if not busy and self.source is not None else "disabled",
+                    bg=ACCENT_HOVER if active else PANEL2,
+                    fg="#17191d" if active else ACCENT_HOVER)
             self.btn_color.configure(state="disabled" if busy else "normal",
                                      cursor="arrow" if busy else "hand2")
             if picking:
@@ -711,10 +732,49 @@ class EnhancerPage:
         if self.busy_kind:
             return
         self._set_color_open(not self._color_open)
-        if self._color_open and not cgrade.has_grading(self.color_params, self.wb_gains):
+        if self._color_open and not cgrade.has_grading(self.color_params, self.wb_gains, self.studio_grade):
             self._set_status(self._t(
                 "Цвет и свет: двигайте ползунки — улучшенный кадр справа обновится сразу. Оригинал слева не меняется.",
                 "Colour & light: move the sliders and the enhanced frame on the right updates live. The original stays untouched."), TEXT)
+
+    # --------------------------------------------------- окно цветокоррекции
+    def color_snapshot(self) -> dict:
+        """Полная текущая коррекция «Улучшения» для отдельного окна."""
+        return {
+            "enhance": {key: int(self.color_params.get(key, 0))
+                        for key in cgrade.ENHANCE_PARAMS},
+            "wb_gains": (tuple(self.wb_gains) if self.wb_gains else None),
+            "studio": cstudio.clone(self.studio_grade),
+        }
+
+    def apply_studio_grade(self, grade: dict) -> None:
+        """«Готово» из окна цветокоррекции для вкладки «Улучшение»."""
+        if self.busy_kind or self.batch_running or not isinstance(grade, dict):
+            return
+        source = grade.get("enhance") if isinstance(grade.get("enhance"), dict) else {}
+        for key in cgrade.ENHANCE_PARAMS:
+            try:
+                self.color_params[key] = max(-100, min(100, int(source.get(key, 0) or 0)))
+            except (TypeError, ValueError):
+                self.color_params[key] = 0
+        self.wb_gains = cgrade.clean_wb_gains(grade.get("wb_gains"))
+        self.studio_grade = cstudio.clean(grade.get("studio"))
+        self._color_pick_mode = False
+        self._refresh_color_controls()
+        self._refresh_color_button()
+        self._schedule_color_grade(0)
+        self._set_status(self._t(
+            "Цветокоррекция применена к улучшенному кадру. «Сделай красиво» и рендер используют её же.",
+            "Color grading applied to the enhanced frame. Make it beautiful and the render use the same grade."), GREEN)
+
+    def _open_color_studio(self) -> None:
+        if self.busy_kind or self.batch_running:
+            return
+        if self.source is None:
+            self._set_status(self._t("Сначала выберите видео.",
+                                     "Choose a video first."), ORANGE)
+            return
+        self.app._open_enhancer_color_studio()
 
     def _on_color_slider(self, key: str, value: int) -> None:
         if self._color_programmatic or self.busy_kind:
@@ -732,6 +792,7 @@ class EnhancerPage:
             return
         self.color_params = {key: 0 for key in cgrade.ENHANCE_PARAMS}
         self.wb_gains = None
+        self.studio_grade = cstudio.fresh()
         self._color_pick_mode = False
         self._refresh_color_controls()
         self._refresh_color_button()
@@ -812,7 +873,7 @@ class EnhancerPage:
             self._display_cache = None
             self._display_images = None
             return
-        if not cgrade.has_grading(self.color_params, self.wb_gains):
+        if not cgrade.has_grading(self.color_params, self.wb_gains, self.studio_grade):
             self._display_enhanced_pil = None
             self._display_cache = None
             self._display_images = None
@@ -831,18 +892,20 @@ class EnhancerPage:
         raw = self.enhanced_pil.copy()
         params = dict(self.color_params)
         wb = self.wb_gains
+        studio = cstudio.clone(self.studio_grade)
         self._grade_thread = threading.Thread(
-            target=self._color_grade_worker, args=(token, raw, params, wb), daemon=True)
+            target=self._color_grade_worker, args=(token, raw, params, wb, studio),
+            daemon=True)
         self._grade_thread.start()
         self._ensure_poll()
 
     def _color_grade_worker(self, token: int, raw: Image.Image,
-                            params: dict[str, int], wb) -> None:
+                            params: dict[str, int], wb, studio=None) -> None:
         in_path = Path(tempfile.gettempdir()) / f"krasivo-colorgrade-in-{os.getpid()}-{token}.png"
         out_path = Path(tempfile.gettempdir()) / f"krasivo-colorgrade-out-{os.getpid()}-{token}.png"
         try:
             raw.save(in_path, format="PNG", compress_level=1)
-            grade = cgrade.build_color_filters(params, wb)
+            grade = cgrade.build_color_filters(params, wb, studio)
             cmd = [vcore._ffmpeg(), "-hide_banner", "-nostdin", "-y", "-loglevel", "error",
                    "-i", str(in_path)]
             if grade:
@@ -1520,18 +1583,24 @@ class EnhancerPage:
         show_open = (not busy) and self.result_path is not None and self.result_path.is_file()
         if show_open and not self._open_shown:
             # Сначала упаковываем «Открыть папку» правее, затем видео левее неё.
+            self.btn_to_video.pack(side="right")
             self.btn_open_folder.pack(side="right")
+            self.btn_open_folder.pack_configure(padx=(0, 8))
             self.btn_open_video.pack(side="right", padx=(0, 8))
             self._open_shown = True
         elif not show_open and self._open_shown:
             self.btn_open_video.pack_forget()
             self.btn_open_folder.pack_forget()
+            self.btn_to_video.pack_forget()
             self._open_shown = False
         if show_open:
             self._set_button_enabled(self.btn_open_video, True, primary=True)
             self._set_button_enabled(self.btn_open_folder, True)
+            self._set_button_enabled(self.btn_to_video, True)
             self.btn_open_video.configure(text=self._t("Открыть видео", "Open video"))
             self.btn_open_folder.configure(text=self._t("Открыть папку", "Open folder"))
+            self.btn_to_video.configure(
+                text=self._t("В «Видео» →", "To Video →"))
         self._refresh_color_controls()
         self._refresh_color_button()
         self._refresh_range_widgets()
@@ -1563,7 +1632,7 @@ class EnhancerPage:
 
     def _make_render(self, model, src: Path, info: dict, output: Path,
                      start_frame: int, total_frames: int, *, kind: str,
-                     color: dict, wb, batch: bool = False, fragment: bool = False):
+                     color: dict, wb, studio=None, batch: bool = False, fragment: bool = False):
         """Собрать задачу для Topaz tvai_up, Starlight или бесплатной Real-ESRGAN."""
         fps = float(info.get("fps") or 0) or 25.0
         width, height = int(info["width"]), int(info["height"])
@@ -1583,19 +1652,22 @@ class EnhancerPage:
                 job = uc.StarlightJob(
                     ffmpeg, neuro, models_dir, src, output, model, width, height, fps,
                     start_frame, total_frames, with_audio=(kind == "full"), color_params=color,
-                    wb_gains=wb, work_root=(output.parent if kind == "full" else None))
+                    wb_gains=wb, studio_grade=studio,
+                    work_root=(output.parent if kind == "full" else None))
             else:
                 job = uc.build_command(
                     ffmpeg, src, output, model, width, start=start_frame / fps,
                     duration=total_frames / fps,
-                    with_audio=(kind == "full"), color_params=color, wb_gains=wb)
+                    with_audio=(kind == "full"), color_params=color, wb_gains=wb,
+                    studio_grade=studio)
         elif backend == "free":
             if fm.runtime_exe() is None or not fm.is_installed(model):
                 raise RuntimeError(self._model_choice_error())
             job = fm.FreeModelJob(
                 str(vcore._ffmpeg()), model, src, output, width, height, fps,
                 start_frame, total_frames, with_audio=(kind == "full"), color_params=color,
-                wb_gains=wb, work_root=(output.parent if kind == "full" else None))
+                wb_gains=wb, studio_grade=studio,
+                work_root=(output.parent if kind == "full" else None))
         else:
             raise RuntimeError(self._t("неизвестный тип модели: ", "unknown model backend: ") + str(backend))
         meta = {"kind": kind, "output": output, "model_key": model.key, "model_name": model.name,
@@ -1624,7 +1696,8 @@ class EnhancerPage:
         try:
             job, env, meta = self._make_render(
                 model, self.source, self.info, temp, start_frame, frames, kind="preview",
-                color=dict(self.color_params), wb=self.wb_gains)
+                color=dict(self.color_params), wb=self.wb_gains,
+                studio=cstudio.clone(self.studio_grade))
         except Exception as exc:                       # noqa: BLE001
             temp.unlink(missing_ok=True)
             messagebox.showerror(uc_messages_title(self), str(exc), parent=self.app.root)
@@ -1673,7 +1746,8 @@ class EnhancerPage:
             output = uc.output_path_for(self.source, fragment=fragment)
             job, env, meta = self._make_render(
                 model, self.source, self.info, output, a, b - a, kind="full",
-                color=dict(self.color_params), wb=self.wb_gains, fragment=fragment)
+                color=dict(self.color_params), wb=self.wb_gains,
+                studio=cstudio.clone(self.studio_grade), fragment=fragment)
         except OSError as exc:
             messagebox.showerror(uc_messages_title(self), str(exc), parent=self.app.root)
             return
@@ -2214,7 +2288,8 @@ class EnhancerPage:
                                    parent=self.app.root):
             return
         self.batch_settings = {"model": model, "color": dict(self.color_params),
-                               "wb": self.wb_gains, "source": self.model_source}
+                               "wb": self.wb_gains, "studio": cstudio.clone(self.studio_grade),
+                               "source": self.model_source}
         self.batch_running = True
         self.batch_stop_requested = False
         self.batch_stop_after_current = False
@@ -2243,7 +2318,8 @@ class EnhancerPage:
                     job, env, meta = self._make_render(
                         self.batch_settings["model"], path, info, output, 0, total,
                         kind="full", color=dict(self.batch_settings["color"]),
-                        wb=self.batch_settings["wb"], batch=True)
+                        wb=self.batch_settings["wb"],
+                        studio=self.batch_settings.get("studio"), batch=True)
                 except Exception as exc:               # noqa: BLE001
                     item["status"] = "ошибка"
                     item["error"] = str(exc)
@@ -2373,6 +2449,21 @@ class EnhancerPage:
             except OSError as exc:
                 self._set_status(str(exc), "#ff8a80")
 
+    def to_video(self) -> None:
+        """Передать готовый результат улучшения на вкладку «Видео»."""
+        if not (self.result_path is not None and self.result_path.is_file()):
+            self._set_status(self._t(
+                "Сначала улучшите видео — готового результата ещё нет.",
+                "Enhance a video first — there is no finished result yet."),
+                "#ff8a80")
+            return
+        try:
+            self.app.handoff_video(self.result_path, "video")
+        except Exception as exc:                       # noqa: BLE001
+            self._set_status(self._t(
+                "Не удалось передать видео в «Видео»: ",
+                "Could not hand off to Video: ") + str(exc), "#ff8a80")
+
     def shutdown(self) -> None:
         self._alive = False
         self.batch_running = False
@@ -2484,7 +2575,7 @@ class EnhancerBatchWindow(tk.Toplevel):
         else:
             model_title = uc.model_title(model, getattr(self.app, "lang", "ru"))
             kind = "Topaz Video"
-        active_colors = cgrade.has_grading(p.color_params, p.wb_gains)
+        active_colors = cgrade.has_grading(p.color_params, p.wb_gains, p.studio_grade)
         color_text = "свои настройки «Цвет и свет»" if active_colors else "цвет нейтральный"
         return f"Модель: {model_title}  ·  {kind}  ·  {color_text}  ·  каждый файл целиком"
 

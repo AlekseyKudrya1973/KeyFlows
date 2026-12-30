@@ -239,12 +239,15 @@ class VideoPanelMixin:
         size_row.pack(anchor="w", pady=(8, 0))
         tk.Label(size_row, text="Размер, МБ:", bg=PANEL, fg=MUTED,
                  font=("Segoe UI", 9)).pack(side="left")
+        # var_vsize — само число цели (его сохраняем в настройках). На экран
+        # выводится var_vsize_view: при ручном битрейте там честное «Авто».
         self.var_vsize = tk.StringVar(value="1000")
+        self.var_vsize_view = tk.StringVar(value="1000")
         self.spin_vsize = tk.Spinbox(size_row, from_=10, to=10240, increment=50, width=8,
-                                     textvariable=self.var_vsize, bg=PANEL2, fg=TEXT,
+                                     textvariable=self.var_vsize_view, bg=PANEL2, fg=TEXT,
                                      buttonbackground=PANEL2, insertbackground=TEXT,
                                      relief="flat", bd=0, font=("Segoe UI", 9),
-                                     command=self._update_video_plan)
+                                     command=self._on_vsize_changed)
         self.spin_vsize.pack(side="left", padx=(6, 0))
         Tooltip(self.spin_vsize, "Целевой размер готового файла в мегабайтах (для «своего размера»)")
 
@@ -369,8 +372,11 @@ class VideoPanelMixin:
                                              width=28)
         self.combo_resolution.pack(anchor="w", pady=(0, 8))
         self.combo_resolution.bind("<<ComboboxSelected>>", lambda _e: self._update_video_plan())
-        Tooltip(self.combo_resolution, "Уменьшает только вниз: маленький ролик не растягивается")
-        self.spin_vsize.bind("<KeyRelease>", lambda _e: self._update_video_plan())
+        Tooltip(self.combo_resolution,
+                "Целевая высота кадра. Больше или меньше исходника — "
+                "масштабирование Lanczos; 2160p — 4K UHD, 1440p — 2K QHD.")
+        self.spin_vsize.bind("<KeyRelease>", lambda _e: self._on_vsize_changed())
+        self.spin_vsize.bind("<FocusOut>", lambda _e: self._finish_vsize_edit())
 
         tk.Label(self.video_middle, text="Развёртка", bg=PANEL, fg=ACCENT,
                  font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(0, 4))
@@ -406,9 +412,11 @@ class VideoPanelMixin:
                                        bd=0, font=("Segoe UI", 9), state="disabled",
                                        disabledbackground=PANEL2, disabledforeground=MUTED)
         self.entry_vbitrate.pack(side="left", ipady=3)
-        self.entry_vbitrate.bind("<KeyRelease>", lambda _e: self._update_video_plan())
-        Tooltip(self.entry_vbitrate, "Пусто — битрейт считается под размер; введите число — "
-                                     "кодируем ровно с ним")
+        self.entry_vbitrate.bind("<KeyRelease>", lambda _e: self._on_vbitrate_changed())
+        self.entry_vbitrate.bind("<FocusOut>", lambda _e: self._finish_vbitrate_edit())
+        Tooltip(self.entry_vbitrate,
+                "«Авто» — подбор под размер. Введите число — размер станет «Авто», "
+                "кодирование пойдёт одним проходом с этим битрейтом.")
         self.btn_br_minus = tk.Button(bitrate_row, text="−", width=2, relief="flat", bd=0,
                                       bg=PANEL2, fg=TEXT, activebackground=BORDER,
                                       activeforeground=TEXT, font=("Segoe UI", 9),
@@ -421,6 +429,30 @@ class VideoPanelMixin:
                                      command=lambda: self._step_bitrate("up"))
         self.btn_br_plus.pack(side="left", padx=(2, 0))
         Tooltip(self.btn_br_plus, "Увеличить битрейт на 500 кбит/с")
+
+        # Число проходов имеет смысл только при подборе под размер.
+        self.var_vpasses = tk.StringVar(value="1")
+        passes_row = tk.Frame(self.video_middle, bg=PANEL)
+        passes_row.pack(anchor="w", pady=(0, 8))
+        tk.Label(passes_row, text="Проходов под размер:", bg=PANEL, fg=MUTED,
+                 font=("Segoe UI", 9)).pack(side="left")
+        self.radio_vpasses1 = ttk.Radiobutton(
+            passes_row, text="1", value="1", variable=self.var_vpasses,
+            command=self._on_vpasses_changed)
+        self.radio_vpasses1.pack(side="left", padx=(6, 0))
+        self.radio_vpasses2 = ttk.Radiobutton(
+            passes_row, text="2", value="2", variable=self.var_vpasses,
+            command=self._on_vpasses_changed)
+        self.radio_vpasses2.pack(side="left", padx=(2, 0))
+        self.radio_vpasses = (self.radio_vpasses1, self.radio_vpasses2)
+        Tooltip(
+            self.radio_vpasses1,
+            "1 — один проход. Если файл не уложится в размер, повтора не будет.")
+        Tooltip(
+            self.radio_vpasses2,
+            "До 2 проходов, чтобы уложиться в размер. Если после первого файл "
+            "больше цели, будет второй проход с меньшим битрейтом. При ручном "
+            "битрейте всегда один проход.")
 
         pairs = list(zip(vcore.ENHANCE_PARAMS, vcore.ENHANCE_NAMES))
         # цвет каналов — прямо под битрейтом
@@ -487,6 +519,15 @@ class VideoPanelMixin:
         ehead.pack(fill="x")
         tk.Label(ehead, text="Цвет и свет", bg=PANEL, fg=ACCENT,
                  font=("Segoe UI", 10, "bold")).pack(side="left")
+        self.btn_color_studio = tk.Button(
+            ehead, text="Цветокоррекция…", relief="flat", bd=0, bg=PANEL2, fg=ACCENT_HOVER,
+            activebackground=ACCENT, activeforeground="#16181c",
+            font=("Segoe UI", 8, "bold"), padx=7, pady=2, cursor="hand2",
+            command=self._open_color_studio)
+        self.btn_color_studio.pack(side="right")
+        Tooltip(self.btn_color_studio,
+                "Открыть окно глобальной цветокоррекции: колёса, кривые, scopes "
+                "и живой предпросмотр «до/после» для выбранного видео")
         sliders = tk.Frame(self.enhance_frame, bg=PANEL)
         sliders.pack(fill="x", pady=(4, 0))
         # Баланс белого: глаз-пипетка берёт нейтральную точку на кадре и

@@ -4,8 +4,10 @@
 yt-dlp и официальный yt-dlp-ejs поставляются отдельными wheel-архивами в
 каталоге vendor и импортируются прямо из них. Для YouTube-задач подписи
 используется официальный yt-dlp-ejs и встроенный Node.js. Видео скачивается
-локально; пароли, cookies браузера и DRM KeyFlows не обходит. Приватным или
-возрастным роликам может понадобиться собственный Netscape cookies.txt.
+локально; cookies браузера читаются только по явному выбору в окне
+загрузчика. Пароли KeyFlows не читает, DRM и платный доступ не обходит.
+Приватным или возрастным роликам может понадобиться вход через браузер или
+собственный Netscape cookies.txt.
 """
 from __future__ import annotations
 
@@ -25,12 +27,53 @@ DEFAULT_HEIGHT = 1080
 # (подпись в списке, ограничение по высоте; None — лучшее доступное)
 QUALITIES: tuple[tuple[str, int | None], ...] = (
     ("1080p — рекомендуется (Full HD)", 1080),
+    ("2160p (4K UHD)", 2160),
+    ("1440p (2K QHD)", 1440),
     ("720p — легче и меньше", 720),
     ("480p — компактно", 480),
     ("Оригинал — как у источника (размер и ориентация)", None),
 )
 LEGACY_QUALITY_LABELS = {"Лучшее доступное — без ограничения": None}
 SUPPORTED_NAMES = "YouTube · Rutube · VK Video · Facebook · X (Twitter) · Reddit · TikTok"
+BROWSER_NONE = "Не использовать"
+# Подпись в окне → (имя браузера для yt-dlp, возможные пути к программе).
+BROWSER_COOKIES: dict[str, tuple[str, tuple[str, ...]]] = {
+    "Chrome": ("chrome", (
+        r"%PROGRAMFILES%\Google\Chrome\Application\chrome.exe",
+        r"%PROGRAMFILES(X86)%\Google\Chrome\Application\chrome.exe",
+        r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe",
+    )),
+    "Edge": ("edge", (
+        r"%PROGRAMFILES(X86)%\Microsoft\Edge\Application\msedge.exe",
+        r"%PROGRAMFILES%\Microsoft\Edge\Application\msedge.exe",
+        r"%LOCALAPPDATA%\Microsoft\Edge\Application\msedge.exe",
+    )),
+    "Firefox": ("firefox", (
+        r"%PROGRAMFILES%\Mozilla Firefox\firefox.exe",
+        r"%PROGRAMFILES(X86)%\Mozilla Firefox\firefox.exe",
+        r"%LOCALAPPDATA%\Mozilla\Firefox\firefox.exe",
+    )),
+    "Opera": ("opera", (
+        r"%LOCALAPPDATA%\Programs\Opera\opera.exe",
+        r"%PROGRAMFILES%\Opera\opera.exe",
+        r"%PROGRAMFILES(X86)%\Opera\opera.exe",
+    )),
+    "Brave": ("brave", (
+        r"%PROGRAMFILES%\BraveSoftware\Brave-Browser\Application\brave.exe",
+        r"%PROGRAMFILES(X86)%\BraveSoftware\Brave-Browser\Application\brave.exe",
+        r"%LOCALAPPDATA%\BraveSoftware\Brave-Browser\Application\brave.exe",
+    )),
+    "Vivaldi": ("vivaldi", (
+        r"%LOCALAPPDATA%\Vivaldi\Application\vivaldi.exe",
+        r"%PROGRAMFILES%\Vivaldi\Application\vivaldi.exe",
+        r"%PROGRAMFILES(X86)%\Vivaldi\Application\vivaldi.exe",
+    )),
+    "Chromium": ("chromium", (
+        r"%LOCALAPPDATA%\Chromium\Application\chrome.exe",
+        r"%PROGRAMFILES%\Chromium\Application\chrome.exe",
+        r"%PROGRAMFILES(X86)%\Chromium\Application\chrome.exe",
+    )),
+}
 _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 
@@ -118,6 +161,43 @@ def normalize_quality_label(label: str | None) -> str:
     return QUALITIES[0][0]
 
 
+def available_browser_choices() -> list[str]:
+    """Установленные браузеры, из которых yt-dlp умеет читать cookies."""
+    found: list[str] = []
+    for label, (browser_id, locations) in BROWSER_COOKIES.items():
+        if any(Path(os.path.expandvars(location)).is_file() for location in locations):
+            found.append(label)
+            continue
+        if shutil.which(browser_id) or shutil.which(browser_id + ".exe"):
+            found.append(label)
+    return found
+
+
+def browser_cookie_id(label: str | None) -> str | None:
+    """Вернуть имя браузера для yt-dlp; подпись из окна тоже принимается."""
+    value = str(label or "").strip().casefold()
+    if not value or value == BROWSER_NONE.casefold():
+        return None
+    for title, (browser_id, _locations) in BROWSER_COOKIES.items():
+        if value in (title.casefold(), browser_id.casefold()):
+            return browser_id
+    return None
+
+
+def cookie_options(cookiefile: str | Path | None = None,
+                   cookies_browser: str | None = None) -> dict:
+    """Параметры cookies для yt-dlp: выбранный браузер или файл Netscape."""
+    browser = browser_cookie_id(cookies_browser)
+    if browser:
+        return {"cookiesfrombrowser": (browser,)}
+    if cookiefile:
+        cookie_path = Path(cookiefile).expanduser()
+        if not cookie_path.is_file():
+            raise RuntimeError(f"Файл cookies не найден: {cookie_path}")
+        return {"cookiefile": str(cookie_path)}
+    return {}
+
+
 def _clean_error(exc: BaseException) -> str:
     text = _ANSI.sub("", str(exc)).strip()
     text = re.sub(r"^ERROR:\s*", "", text)
@@ -125,12 +205,23 @@ def _clean_error(exc: BaseException) -> str:
     if len(text) > 700:
         text = text[:700].rstrip() + "…"
     low = text.lower()
-    if any(k in low for k in ("sign in", "login", "log in", "cookies", "not available in your country",
-                              "age-restricted", "age restricted", "confirm you’re not a bot",
-                              "confirm you're not a bot", "not a robot")):
-        text += ("\nПодсказка: ролик может требовать вход, возрастное подтверждение или "
-                 "регион. Укажите свой cookies.txt (кнопка «Cookies…») или проверьте ссылку в браузере. "
-                 "Приватные видео, платные материалы и DRM KeyFlows не обходит.")
+    cookie_read_error = (
+        "failed to load cookies" in low
+        or "could not decrypt" in low or "failed to decrypt" in low
+        or "cookie database" in low
+        or ("could not find" in low and "cookies" in low)
+    )
+    if cookie_read_error:
+        text += ("\nПодсказка: не удалось прочитать cookies из браузера. Закройте браузер "
+                 "и повторите либо выберите другой браузер. Запасной вариант — "
+                 "cookies.txt в формате Netscape. Пароль от аккаунта вводить не нужно.")
+    elif any(k in low for k in ("sign in", "login", "log in", "cookies", "not available in your country",
+                                "age-restricted", "age restricted", "confirm you’re not a bot",
+                                "confirm you're not a bot", "not a robot")):
+        text += ("\nПодсказка: это проверка входа или «вы не бот», а не обязательно приватность. "
+                 "Выберите браузер, где вы вошли в YouTube, в поле «Войти через браузер» "
+                 "или укажите cookies.txt кнопкой «Выбрать…». Можно закрыть браузер и повторить. "
+                 "Права менеджера канала не отменяют проверку; платный доступ и DRM KeyFlows не обходит.")
     elif "unsupported url" in low:
         text += (f"\nПодсказка: нужна ссылка на публичный ролик {SUPPORTED_NAMES}.")
     elif "video unavailable" in low or "this video is unavailable" in low:
@@ -262,7 +353,8 @@ def _copy_stem(existing: Path) -> str:
 
 def download(url: str, destination: Path, height: int | None = DEFAULT_HEIGHT, *,
              cancel_event: threading.Event | None = None, emit=None,
-             cookiefile: str | Path | None = None, on_duplicate=None) -> dict:
+             cookiefile: str | Path | None = None, cookies_browser: str | None = None,
+             on_duplicate=None) -> dict:
     """Скачать один публичный ролик. Возвращает сведения о готовом файле.
 
     emit(event: dict): progress / warning / merge. Отмена — установить cancel_event.
@@ -365,11 +457,7 @@ def download(url: str, destination: Path, height: int | None = DEFAULT_HEIGHT, *
         "ffmpeg_location": str(ffdir),
         "js_runtimes": ({"node": {"path": str(node)}} if node is not None else {}),
     }
-    if cookiefile:
-        cookie_path = Path(cookiefile)
-        if not cookie_path.is_file():
-            raise RuntimeError(f"Файл cookies не найден: {cookie_path}")
-        opts["cookiefile"] = str(cookie_path)
+    opts.update(cookie_options(cookiefile, cookies_browser))
 
     def existing_result(path: Path, *, renamed: bool = False) -> dict:
         """Готовый старый файл тоже чиним, если он HEVC/VP9/AV1 и не играет в Windows."""
@@ -519,5 +607,9 @@ def selftest() -> str:
     missing = [k for k in need if k not in keys]
     if missing:
         raise RuntimeError("нет экстракторов: " + ", ".join(missing))
+    if browser_cookie_id("Chrome") != "chrome" or cookie_options(None, "Chrome") != {
+            "cookiesfrombrowser": ("chrome",)}:
+        raise RuntimeError("не настроен вход через cookies браузера")
     return (f"Загрузчик: yt-dlp {version}, yt-dlp-ejs {ejs}, Node.js {node_info}; "
-            f"YouTube/Rutube/VK/Facebook/X (Twitter)/Reddit/TikTok на месте; по умолчанию до 1080p; ок")
+            f"YouTube/Rutube/VK/Facebook/X (Twitter)/Reddit/TikTok на месте; "
+            f"по умолчанию 1080p, доступны 1440p и 2160p; ок")

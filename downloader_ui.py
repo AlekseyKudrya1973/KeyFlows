@@ -112,10 +112,16 @@ class DownloaderWindow(tk.Toplevel):
         saved_quality = dc.normalize_quality_label(prefs.get("quality") if isinstance(prefs, dict) else None)
         dest = prefs.get("destination") if isinstance(prefs, dict) else None
         cookies = prefs.get("cookies") if isinstance(prefs, dict) else ""
+        saved_browser = (prefs.get("cookies_browser")
+                         if isinstance(prefs, dict) else "") or dc.BROWSER_NONE
+        self.browser_choices = [dc.BROWSER_NONE] + dc.available_browser_choices()
+        if saved_browser not in self.browser_choices:
+            saved_browser = dc.BROWSER_NONE
         self.url_var = tk.StringVar()
         self.quality_var = tk.StringVar(value=saved_quality)
         self.dest_var = tk.StringVar(value=str(dest or dc.default_download_dir()))
         self.cookie_var = tk.StringVar(value=str(cookies or ""))
+        self.browser_var = tk.StringVar(value=saved_browser)
 
         self.body, self.footer = app._dialog_shell(self, "Скачать видео", self.close)
         tk.Label(self.body, text=dc.SUPPORTED_NAMES + "  ·  по умолчанию 1080p",
@@ -184,6 +190,22 @@ class DownloaderWindow(tk.Toplevel):
                                      font=("Segoe UI", 8), width=40)
         self.entry_cookie.pack(side="right", padx=(8, 6))
 
+        browser_row = tk.Frame(self.body, bg=PANEL)
+        browser_row.pack(fill="x", pady=(0, 5))
+        tk.Label(browser_row, text="Войти через браузер, где вы уже вошли в YouTube:",
+                 bg=PANEL, fg=TEXT, font=("Segoe UI", 9)).pack(side="left")
+        self.combo_browser = ttk.Combobox(
+            browser_row, textvariable=self.browser_var, state="readonly",
+            values=self.browser_choices, width=20, font=("Segoe UI", 9))
+        self.combo_browser.pack(side="left", padx=(9, 0))
+        self.lbl_browser_hint = tk.Label(
+            self.body,
+            text="Cookies читаются локально при нажатии «Скачать» и передаются только сайту этого видео; "
+                 "войдите в YouTube в выбранном браузере. Профиль yt-dlp выбирает автоматически.",
+            bg=PANEL, fg=MUTED, font=("Segoe UI", 8), anchor="w", justify="left",
+            wraplength=1030)
+        self.lbl_browser_hint.pack(fill="x", pady=(0, 12))
+
         self.lbl_state = tk.Label(self.body, text="Вставьте ссылку и нажмите «Скачать».",
                                   bg=PANEL, fg=TEXT, font=("Segoe UI", 10, "bold"),
                                   anchor="w", justify="left", wraplength=1020)
@@ -214,13 +236,17 @@ class DownloaderWindow(tk.Toplevel):
         self.btn_open_folder.master.pack(side="left", padx=(8, 0))
         self.btn_to_enhance = app._outline_button(self.footer, "В «Улучшение» →", self.to_enhance)
         self.btn_to_enhance.master.pack(side="left", padx=(8, 0))
+        self.btn_to_video = app._outline_button(self.footer, "В «Видео» →", self.to_video)
+        self.btn_to_video.master.pack(side="left", padx=(8, 0))
         # На Windows Tk превращает Ctrl+V в виртуальное событие <<Paste>>.
         # Дополнительно ловим обычное Control-KeyPress по VK_V (код 86), чтобы
         # вставка работала и в русской раскладке, и при фокусе вне поля.
         for sequence in ("<<Paste>>", "<Control-KeyPress>"):
             self.entry_url.bind(sequence, self._paste_url_event)
             self.bind(sequence, self._window_paste_event)
+        self.bind("<KeyPress>", self._on_handoff_hotkey, add="+")
         self.combo_quality.bind("<<ComboboxSelected>>", lambda _e: self._persist_settings())
+        self.combo_browser.bind("<<ComboboxSelected>>", self._browser_selected)
         self._install_paste_bindings(self)
         self._set_busy(False)
         self._poll_id = self.after(100, self._poll)
@@ -263,7 +289,7 @@ class DownloaderWindow(tk.Toplevel):
 
     def settings(self) -> dict:
         return {"quality": self.quality_var.get(), "destination": self.dest_var.get(),
-                "cookies": self.cookie_var.get()}
+                "cookies": self.cookie_var.get(), "cookies_browser": self.browser_var.get()}
 
     def _remember(self) -> None:
         try:
@@ -285,6 +311,7 @@ class DownloaderWindow(tk.Toplevel):
         self.quality_var.set(dc.QUALITIES[0][0])
         self.dest_var.set(str(dc.default_download_dir()))
         self.cookie_var.set("")
+        self.browser_var.set(dc.BROWSER_NONE)
 
     def _busy(self) -> bool:
         return self.worker is not None and self.worker.is_alive()
@@ -302,6 +329,7 @@ class DownloaderWindow(tk.Toplevel):
                        self.btn_cookie, self.btn_cookie_clear):
             widget.configure(state=state)
         self.combo_quality.configure(state="disabled" if busy else "readonly")
+        self.combo_browser.configure(state="disabled" if busy else "readonly")
         self.btn_download.configure(state="disabled" if busy else "normal",
                                    bg="#4a3928" if busy else ACCENT,
                                    cursor="arrow" if busy else "hand2")
@@ -310,7 +338,8 @@ class DownloaderWindow(tk.Toplevel):
                                   fg="#ffffff" if busy else DIM,
                                   cursor="hand2" if busy else "arrow")
         ready = (not busy) and self.result is not None and Path(self.result["path"]).is_file()
-        for button in (self.btn_open_video, self.btn_open_folder, self.btn_to_enhance):
+        for button in (self.btn_open_video, self.btn_open_folder,
+                       self.btn_to_enhance, self.btn_to_video):
             button.configure(state="normal" if ready else "disabled")
 
     def paste_url(self) -> None:
@@ -371,12 +400,21 @@ class DownloaderWindow(tk.Toplevel):
                                           filetypes=[("Cookies Netscape", "*.txt"), ("Все файлы", "*.*")])
         if path:
             self.cookie_var.set(path)
+            self.browser_var.set(dc.BROWSER_NONE)
             self._persist_settings()
 
     def clear_cookies(self) -> None:
         if not self._busy():
             self.cookie_var.set("")
             self._persist_settings()
+
+    def _browser_selected(self, _event=None) -> None:
+        """Выбор браузера заменяет отдельный cookies.txt, чтобы не смешивать входы."""
+        if self._busy():
+            return
+        if self.browser_var.get() != dc.BROWSER_NONE:
+            self.cookie_var.set("")
+        self._persist_settings()
 
     def start(self) -> None:
         if self._busy():
@@ -392,7 +430,21 @@ class DownloaderWindow(tk.Toplevel):
             return
         dest = Path(dest_text).expanduser()
         cookie = self.cookie_var.get().strip() or None
-        if cookie and not Path(cookie).expanduser().is_file():
+        browser_label = self.browser_var.get().strip() or dc.BROWSER_NONE
+        browser = dc.browser_cookie_id(browser_label)
+        if browser_label != dc.BROWSER_NONE and browser is None:
+            self._set_state("Неизвестный браузер. Выберите установленный браузер или «Не использовать».", "#ff8a80")
+            return
+        if browser and browser_label not in dc.available_browser_choices():
+            self._set_state(f"Браузер {browser_label} не найден. Выберите установленный браузер или укажите cookies.txt.", "#ff8a80")
+            return
+        if browser and cookie:
+            self._set_state("Выберите один способ входа: браузер или cookies.txt. "
+                            "Очистите файл cookies или поставьте браузер «Не использовать».", "#ff8a80")
+            return
+        if browser:
+            cookie = None
+        elif cookie and not Path(cookie).expanduser().is_file():
             self._set_state("Файл cookies не найден. Выберите его кнопкой «Выбрать…» или очистите поле.", "#ff8a80")
             return
         height = dc.quality_height(self.quality_var.get())
@@ -425,7 +477,8 @@ class DownloaderWindow(tk.Toplevel):
             try:
                 result = dc.download(url, dest, height, cancel_event=self.cancel_event,
                                      emit=lambda event: self.events.put(("event", event)),
-                                     cookiefile=cookie, on_duplicate=ask_duplicate)
+                                     cookiefile=cookie, cookies_browser=browser,
+                                     on_duplicate=ask_duplicate)
                 self.events.put(("done", result))
             except dc.DuplicateCancelled:
                 self.events.put(("duplicate_cancelled", None))
@@ -627,6 +680,27 @@ class DownloaderWindow(tk.Toplevel):
                 self._set_state("Не удалось открыть папку: " + str(exc), "#ff8a80")
 
     def to_enhance(self) -> None:
+        self._handoff_to("enhance")
+
+    def to_video(self) -> None:
+        self._handoff_to("video")
+
+    def _on_handoff_hotkey(self, event):
+        if not (event.state & 0x4) or not (event.state & 0x1):
+            return None
+        focus = self.focus_get()
+        if isinstance(focus, (tk.Entry, tk.Text, ttk.Combobox)):
+            return None
+        keysym = (getattr(event, "keysym", "") or "").lower()
+        if keysym in ("e", "cyrillic_u"):
+            self.to_enhance()
+            return "break"
+        if keysym in ("v", "cyrillic_em"):
+            self.to_video()
+            return "break"
+        return None
+
+    def _handoff_to(self, target: str) -> None:
         if not (self.result and Path(self.result["path"]).is_file()):
             return
         if getattr(self.app, "busy", False) or getattr(self.app.enhance_page, "busy_kind", None) or getattr(self.app.enhance_page, "batch_running", False):
@@ -634,13 +708,11 @@ class DownloaderWindow(tk.Toplevel):
             return
         path = Path(self.result["path"])
         try:
-            self.app.root.deiconify()
-            self.app._on_tab_click("enhance")
-            self.app.root.lift()
-            self.app.enhance_page.load_source(path)
+            self.app.handoff_video(path, target)
             self.close()
         except Exception as exc:                       # noqa: BLE001
-            self._set_state("Не удалось передать видео в «Улучшение»: " + str(exc), "#ff8a80")
+            where = "«Улучшение»" if target == "enhance" else "«Видео»"
+            self._set_state(f"Не удалось передать видео в {where}: {exc}", "#ff8a80")
 
     def _destroy_window(self) -> None:
         self._persist_settings()

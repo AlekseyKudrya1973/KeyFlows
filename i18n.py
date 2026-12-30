@@ -13,6 +13,11 @@ LANG = "ru"
 TABLE = {
     # окно и верхняя панель
     "Сделай красиво": "Make it beautiful",
+    "Цветокоррекция…": "Color grading…",
+    "Сначала выберите видео — окно цветокоррекции работает с текущим роликом.":
+        "Choose a video first — the color grading window works with the current clip.",
+    "Сначала выберите видео на вкладке «Улучшение».":
+        "Choose a video on the Enhance tab first.",
     "Кодеки…": "Codecs…",
     "Справка": "Help",
     "Русский": "Russian",
@@ -273,6 +278,8 @@ TABLE = {
     "Битрейт, кбит/с": "Bitrate, kbps",
     "Авто (исходник)": "Auto (source)",
     "Как в исходнике": "Same as source",
+    "Целевая высота кадра. Больше или меньше исходника — масштабирование Lanczos; 2160p — 4K UHD, 1440p — 2K QHD.":
+        "Target frame height. Above or below the source — Lanczos scaling; 2160p — 4K UHD, 1440p — 2K QHD.",
     "Цвет каналов": "Channel color",
     "Маска": "Mask",
     # правая колонка
@@ -292,6 +299,20 @@ TABLE = {
     "Граница": "Border",
     # кнопки
     "Открыть папку": "Open folder",
+    "В «Улучшение» →": "To Enhance →",
+    "В «Видео» →": "To Video →",
+    "Передать выбранный файл или готовый результат в «Улучшение» (Ctrl+Shift+E)":
+        "Hand off the selected file or finished result to Enhance (Ctrl+Shift+E)",
+    "Идёт работа — дождитесь её окончания.":
+        "Work in progress — wait for it to finish.",
+    "Файл не найден: ": "File not found: ",
+    "Это не видеофайл.": "This is not a video file.",
+    "Не удалось прочитать видео: ": "Could not read the video: ",
+    "Сначала выберите видео в списке.": "Choose a video in the list first.",
+    "Неизвестная вкладка для передачи видео.":
+        "Unknown tab for video handoff.",
+    "Передано в «Улучшение»: ": "Sent to Enhance: ",
+    "Передано в «Видео»: ": "Sent to Video: ",
     "Остановить": "Stop",
     "Останавливаю…": "Stopping…",
     "Обрабатываю…": "Processing…",
@@ -316,7 +337,16 @@ TABLE = {
     "Считаю маску": "Building mask",
     "Извлекаю звук": "Extracting audio",
     "Кодирую видео": "Encoding video",
+    "проход 1 из 2": "pass 1 of 2",
+    "проход 2 из 2": "pass 2 of 2",
     "Проверяю размер": "Checking size",
+    "Проходов под размер:": "Passes to fit size:",
+    "1 — один проход. Если файл не уложится в размер, повтора не будет.":
+        "1 — one pass. If the file is still over the target, there is no retry.",
+    "До 2 проходов, чтобы уложиться в размер. Если после первого файл больше цели, будет второй проход с меньшим битрейтом. При ручном битрейте всегда один проход.":
+        "Up to 2 passes to fit the target. If the first pass is still too large, a second pass uses a lower bitrate. Manual bitrate always runs one pass.",
+    "«Авто» — подбор под размер. Введите число — размер станет «Авто», кодирование пойдёт одним проходом с этим битрейтом.":
+        "“Auto” fits the target size. Enter a number — size becomes “Auto” and encoding runs one pass at that bitrate.",
     "Сохраняю звук…": "Saving audio…",
     "Звук сохранён рядом с исходником.": "Audio saved next to the source.",
     "Готово. Звук лежит рядом с исходником.": "Done. The audio is next to the source.",

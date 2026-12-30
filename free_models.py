@@ -12,6 +12,7 @@ OpenCV возвращает исходное разрешение → ffmpeg с�
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import os
 import re
@@ -252,7 +253,8 @@ def delete_model(key: str) -> bool:
 def build_encode_command(ffmpeg: str, frame_pattern: str, dst: Path, fps: float,
                          total_frames: int, *, src: Path | None = None,
                          audio_start: float = 0.0, with_audio: bool = False,
-                         color_params: dict | None = None, wb_gains=None) -> list[str]:
+                         color_params: dict | None = None, wb_gains=None,
+                         studio_grade: dict | None = None) -> list[str]:
     """H.264 NVENC из готовых PNG; без -nostdin, чтобы Stop мог послать ffmpeg 'q'."""
     args = [str(ffmpeg), "-hide_banner", "-y", "-nostats", "-loglevel", "warning",
             "-framerate", f"{float(fps):.6f}", "-start_number", "1",
@@ -260,7 +262,7 @@ def build_encode_command(ffmpeg: str, frame_pattern: str, dst: Path, fps: float,
     if with_audio and src is not None:
         args += ["-ss", f"{max(0.0, audio_start):.6f}",
                  "-t", f"{total_frames / float(fps):.6f}", "-i", str(src)]
-    grade = cgrade.build_color_filters(color_params, wb_gains)
+    grade = cgrade.build_color_filters(color_params, wb_gains, studio_grade)
     if grade:
         args += ["-vf", grade]
     args += ["-map", "0:v:0"]
@@ -281,6 +283,7 @@ class FreeModelJob:
     def __init__(self, ffmpeg: str, entry: FreeModel, src: Path, dst: Path,
                  width: int, height: int, fps: float, start_frame: int, total_frames: int,
                  *, with_audio: bool, color_params: dict | None = None, wb_gains=None,
+                 studio_grade: dict | None = None,
                  work_root: Path | None = None) -> None:
         exe = runtime_exe()
         if exe is None:
@@ -298,6 +301,7 @@ class FreeModelJob:
         self.with_audio = bool(with_audio)
         self.color_params = dict(color_params or {})
         self.wb_gains = tuple(wb_gains) if wb_gains else None
+        self.studio_grade = copy.deepcopy(studio_grade) if studio_grade else None
         self.cancel_event = threading.Event()
         self.save_requested = False
         self._final_rc: int | None = None
@@ -445,7 +449,7 @@ class FreeModelJob:
                 self.ffmpeg, self.frame_pattern, self.dst, self.fps, self.completed,
                 src=self.src, audio_start=self.start_frame / self.fps,
                 with_audio=self.with_audio, color_params=self.color_params,
-                wb_gains=self.wb_gains)
+                wb_gains=self.wb_gains, studio_grade=self.studio_grade)
             self._encoder = subprocess.Popen(
                 cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=self._err,
                 creationflags=NO_WINDOW)

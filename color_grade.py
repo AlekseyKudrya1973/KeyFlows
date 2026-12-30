@@ -8,6 +8,8 @@ video_core, и ускоритель upscale_core. Ползунки целые, �
 """
 from __future__ import annotations
 
+import color_studio as cstudio
+
 
 # Порядок важен для старых пресетов и сохранённых настроек: первые восемь
 # ключей существовали в KeyFlows 3.25. Яркость внутри так и называется
@@ -65,11 +67,13 @@ def _values(params: dict | None) -> dict[str, int]:
     return result
 
 
-def has_grading(params: dict | None, wb_gains=None) -> bool:
+def has_grading(params: dict | None, wb_gains=None, studio: dict | None = None) -> bool:
     values = _values(params)
     if any(values.values()):
         return True
-    return bool(wb_gains and any(abs(float(g) - 1.0) > 0.0005 for g in wb_gains))
+    if bool(wb_gains and any(abs(float(g) - 1.0) > 0.0005 for g in wb_gains)):
+        return True
+    return cstudio.has_grade(studio)
 
 
 def tone_points(params: dict | None) -> list[tuple[float, float]]:
@@ -147,7 +151,8 @@ def clean_wb_gains(wb_gains) -> tuple[float, float, float] | None:
     return values  # type: ignore[return-value]
 
 
-def build_color_filters(params: dict | None, wb_gains=None) -> str:
+def build_color_filters(params: dict | None, wb_gains=None,
+                        studio: dict | None = None) -> str:
     """Цепочка ffmpeg для цвета и света. Без изменений — пустая строка.
 
     Порядок: каналы/баланс белого → экспозиция → контраст и насыщенность →
@@ -176,14 +181,20 @@ def build_color_filters(params: dict | None, wb_gains=None) -> str:
     # Topaz ffmpeg не содержит eq, зато умеет huesaturation. Сдвиг −1…+1:
     # −1 убирает цвет, +1 усиливает насыщенность вдвое.
     if v["saturation"]:
-        parts.append(f"huesaturation=saturation={saturation:.3f}")
+        # strength=100 обязателен: по умолчанию ffmpeg берёт strength=1,
+        # то есть действует лишь малая доля поправки (ползунок почти не работал).
+        parts.append(f"huesaturation=saturation={saturation:.3f}:strength=100")
 
     if any(v[key] for key in ("contrast", "shadows", "highlights", "whites", "blacks")):
         parts.append(_tone_curve(v))
+    advanced = cstudio.curve_filter(studio)
+    if advanced:
+        parts.append(advanced)
     return ",".join(parts)
 
 
-def filter_summary(params: dict | None, wb_gains=None) -> list[str]:
+def filter_summary(params: dict | None, wb_gains=None,
+                   studio: dict | None = None) -> list[str]:
     """Короткие подписи включённых поправок — для строки состояния."""
     v = _values(params)
     names = []
@@ -192,6 +203,7 @@ def filter_summary(params: dict | None, wb_gains=None) -> list[str]:
             names.append(f"{ENHANCE_TITLES[key].lower()} {v[key]:+d}")
     if clean_wb_gains(wb_gains):
         names.append("баланс белого по точке")
+    names.extend(cstudio.summary(studio))
     return names
 
 

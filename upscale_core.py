@@ -9,6 +9,7 @@ neuroserver: он пишет PNG-кадры, а встроенный ffmpeg со
 """
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
@@ -247,7 +248,8 @@ def tvai_filter(model: Model, width: int, color_chain: str = "") -> str:
 def build_command(ffmpeg: Path, src: Path, dst: Path, model: Model, width: int,
                   *, start: float | None = None, duration: float | None = None,
                   with_audio: bool = True,
-                  color_params: dict | None = None, wb_gains=None) -> list[str]:
+                  color_params: dict | None = None, wb_gains=None,
+                  studio_grade: dict | None = None) -> list[str]:
     """Команда ffmpeg: Topaz tvai_up + цветокоррекция + NVENC H.264, QP 18."""
     args: list[str] = [str(ffmpeg), "-hide_banner", "-y", "-nostats",
                        "-loglevel", "warning", "-progress", "pipe:1",
@@ -256,7 +258,7 @@ def build_command(ffmpeg: Path, src: Path, dst: Path, model: Model, width: int,
         args += ["-t", f"{duration:.6f}"]
     if start is not None:
         args += ["-ss", f"{start:.6f}"]
-    grade = cgrade.build_color_filters(color_params, wb_gains)
+    grade = cgrade.build_color_filters(color_params, wb_gains, studio_grade)
     args += ["-hwaccel", "cuda", "-hwaccel_output_format", "nv12", "-i", str(src),
              "-sws_flags", "spline+accurate_rnd+full_chroma_int",
              "-filter_complex",
@@ -307,7 +309,8 @@ def build_starlight_encode_command(ffmpeg: Path, frame_pattern: str, dst: Path,
                                    src: Path | None = None, start: float = 0.0,
                                    with_audio: bool = False,
                                    color_params: dict | None = None,
-                                   wb_gains=None) -> list[str]:
+                                   wb_gains=None,
+                                   studio_grade: dict | None = None) -> list[str]:
     """Сборка готового H.264 из PNG-кадров Starlight (+ звук исходника)."""
     args = [str(ffmpeg), "-hide_banner", "-y", "-nostats",
             "-loglevel", "warning", "-framerate", f"{fps:.6f}",
@@ -315,7 +318,7 @@ def build_starlight_encode_command(ffmpeg: Path, frame_pattern: str, dst: Path,
     if with_audio and src is not None:
         args += ["-ss", f"{max(0.0, float(start)):.6f}",
                  "-t", f"{total_frames / fps:.6f}", "-i", str(src)]
-    grade = cgrade.build_color_filters(color_params, wb_gains)
+    grade = cgrade.build_color_filters(color_params, wb_gains, studio_grade)
     if grade:
         args += ["-vf", grade]
     args += ["-map", "0:v:0"]
@@ -346,6 +349,7 @@ class StarlightJob:
                  dst: Path, model: Model, width: int, height: int, fps: float,
                  start_frame: int, total_frames: int, *, with_audio: bool,
                  color_params: dict | None = None, wb_gains=None,
+                 studio_grade: dict | None = None,
                  work_root: Path | None = None) -> None:
         self.ffmpeg = ffmpeg
         self.neuroserver = neuroserver
@@ -356,6 +360,7 @@ class StarlightJob:
         self.start_frame = max(0, int(start_frame))
         self.color_params = dict(color_params or {})
         self.wb_gains = tuple(wb_gains) if wb_gains else None
+        self.studio_grade = copy.deepcopy(studio_grade) if studio_grade else None
         self.with_audio = with_audio
         self.cancel_event = threading.Event()
         self.save_requested = False
@@ -373,7 +378,8 @@ class StarlightJob:
         self.encode_command = build_starlight_encode_command(
             ffmpeg, self.frame_pattern, dst, self.fps, self.total_frames,
             src=src, start=start_frame / self.fps, with_audio=with_audio,
-            color_params=color_params, wb_gains=wb_gains)
+            color_params=color_params, wb_gains=wb_gains,
+            studio_grade=studio_grade)
         self.proc: subprocess.Popen | None = None
         self._encoder: subprocess.Popen | None = None
         self._err = tempfile.TemporaryFile()
@@ -470,7 +476,8 @@ class StarlightJob:
         encode_available = build_starlight_encode_command(
             self.ffmpeg, self.frame_pattern, self.dst, self.fps, available,
             src=self.src, start=self.start_frame / self.fps, with_audio=self.with_audio,
-            color_params=self.color_params, wb_gains=self.wb_gains)
+            color_params=self.color_params, wb_gains=self.wb_gains,
+            studio_grade=self.studio_grade)
         yield {"frame": available, "fps": 0.0, "_percent": 99.0,
                "_stage": "encode"}
         self._encoder = subprocess.Popen(
