@@ -33,6 +33,7 @@ import audio_core as core
 import codecs_kr
 import i18n
 import job_control
+import keyflows_release
 import mask_engines
 import sysinfo
 import color_grade as cgrade
@@ -59,7 +60,7 @@ from audio_details_ui import AudioInfoWindow   # noqa: E402
 
 # Название программы. Кнопка главного действия осталась «Сделай красиво».
 # Версию пишем тремя числами: 3.16.1, 3.17.0 и так далее
-VERSION = "3.35.8"
+VERSION = "3.35.9"
 TITLE = "KeyFlows"
 MUTEX_NAME = "Global\\SdelayKrasivo_SingleInstance_1"
 MASK_MODE_TITLES = {
@@ -113,7 +114,7 @@ EN = {
     "Синий": "Blue",
     "Растушёвка": "Feather",
     "Граница": "Border",
-    "Сделай красиво": "Make it beautiful",
+    "Сделай красиво": "Start processing",
     "Открыть папку": "Open folder",
     "Кодеки…": "Codecs…",
     "Справка": "Help",
@@ -464,6 +465,11 @@ class App(AudioPanelMixin, VideoPanelMixin):
         self._load_presets()
         self.mask_polygon: list[tuple[float, float]] | None = None
         self._mask_edit = False
+        self._mask_edit_src = None
+        self._mask_source = None
+        self._live_masks = {}
+        self._pending_polygons = {}
+        self._result_sources = {}
         self.pick_color = None
         self._mask_points: list[tuple[float, float]] = []
         self._mask_drag_index: int | None = None
@@ -646,9 +652,9 @@ class App(AudioPanelMixin, VideoPanelMixin):
             self.sys_label.configure(text=summary)
         cpu = self.load.cpu() if getattr(self, "load", None) else 0.0
         gpu = self._gpu_load
-        self.cpu_load_label.configure(text=f"ЦП {cpu:.0f}%")
+        self.cpu_load_label.configure(text=f"{'CPU' if self.lang == 'en' else 'ЦП'} {cpu:.0f}%")
         self.gpu_load_label.configure(
-            text=f"ГП {gpu:.0f}%" if gpu is not None else "ГП —")
+            text=("GPU" if self.lang == "en" else "ГП") + (f" {gpu:.0f}%" if gpu is not None else " —"))
         self._sys_cpu_history.append(cpu)
         self._sys_gpu_history.append(gpu)
         self._sys_cpu_history = self._sys_cpu_history[-60:]
@@ -1420,12 +1426,16 @@ class App(AudioPanelMixin, VideoPanelMixin):
         table = EN if english else EN_BACK
         self._translate(self.root, table)
         self._retranslate_fixed()
+        for name in ("help_win", "downloader_win"):
+            dialog = getattr(self, name, None)
+            if dialog is not None and dialog.winfo_exists():
+                dialog.retranslate()
         self._update_mask_mode_ui()
         self._update_video_plan()
         if hasattr(self, "enhance_page"):
             self.enhance_page.retranslate()
-        if hasattr(self, "btn_go"):
-            self.btn_go.configure(text=table.get("Сделай красиво", self.btn_go.cget("text")))
+        if hasattr(self, "btn_go") and not self.busy:
+            self.btn_go.configure(text=i18n.translate("Сделай красиво"))
 
     def _retranslate_fixed(self) -> None:
         """Заголовки таблицы, холст, sysinfo и индикатор работы переводятся отдельно."""
@@ -1867,10 +1877,11 @@ class App(AudioPanelMixin, VideoPanelMixin):
             raise RuntimeError(i18n.translate("Это не видеофайл."))
 
         if target == "enhance":
+            if not self.enhance_page.load_source(path, report_error=False):
+                raise RuntimeError(i18n.translate("Идёт работа — дождитесь её окончания."))
             self.root.deiconify()
             self._set_mode("enhance", force=True)
             self.root.lift()
-            self.enhance_page.load_source(path)
             self.log_line(i18n.translate("Передано в «Улучшение»: ") + path.name)
             self._sync_handoff_controls()
             return True
@@ -1878,12 +1889,15 @@ class App(AudioPanelMixin, VideoPanelMixin):
         try:
             info = vcore.probe_video(path)
             duration = float(info.get("duration") or 0.0)
+            if duration <= 0 or not info.get("vcodec") or not info.get("width") or not info.get("height"):
+                raise ValueError(i18n.translate("Нет читаемого видеопотока"))
         except Exception as exc:                       # noqa: BLE001
             raise RuntimeError(
                 i18n.translate("Не удалось прочитать видео: ") + str(exc)) from exc
         self.root.deiconify()
         # Переданный результат снова становится исходником, а не готовым файлом.
         self.results.discard(path)
+        self._result_sources.pop(path, None)
         bucket = self.files_by_mode.setdefault("video", [])
         if path not in bucket:
             bucket.append(path)
@@ -1940,7 +1954,7 @@ class App(AudioPanelMixin, VideoPanelMixin):
         if preset == "telegram":
             self.var_resolution.set("720p")
         elif preset in ("hosting", "mp4"):
-            self.var_resolution.set("Как в исходнике")
+            self.var_resolution.set(i18n.translate("Как в исходнике"))
         convert = preset == "convert"
         self.combo_vformat.configure(state="readonly" if convert else "disabled")
         if getattr(self, "combo_scan", None) is not None:
@@ -2293,7 +2307,7 @@ class App(AudioPanelMixin, VideoPanelMixin):
                   or bool(getattr(self, "_person_grade", None)))
         current = bool(self._current_video_file()) if self.mode == "video" else False
         try:
-            btn.configure(text="Цветокоррекция…" + ("  ●" if active else ""),
+            btn.configure(text=i18n.translate("Цветокоррекция…") + ("  ●" if active else ""),
                           state="normal" if current and not self.busy else "disabled")
         except tk.TclError:
             pass
@@ -2367,8 +2381,8 @@ class App(AudioPanelMixin, VideoPanelMixin):
         passes_target = (0.0 if bitrate else self._video_target_size(preset))
         passes = vcore.normalize_passes(self._vpasses_last, passes_target)
         return {"preset": preset, "target_mb": target,
-                "encoder": self.var_encoder.get(),
-                "resolution": self.var_resolution.get(),
+                "encoder": self._canon(self.var_encoder.get()),
+                "resolution": self._canon(self.var_resolution.get()),
                 "scan": self.var_vscan.get(),
                 "format": self.var_vformat.get(),
                 "bitrate_kbps": bitrate,
@@ -3494,7 +3508,7 @@ class App(AudioPanelMixin, VideoPanelMixin):
         if button is None or var is None:
             return
         on = bool(var.get())
-        button.configure(text="Маска: вкл" if on else "Маска: выкл",
+        button.configure(text=i18n.translate("Маска: вкл" if on else "Маска: выкл"),
                          fg=ACCENT if on else MUTED)
 
     def _preview_cut(self) -> None:
@@ -3815,25 +3829,51 @@ class App(AudioPanelMixin, VideoPanelMixin):
         key = hashlib.sha1(str(src.resolve()).encode("utf-8")).hexdigest()[:16]
         return folder / f"{key}.json"
 
-    def _load_mask_polygon(self, src: Path) -> None:
-        self.mask_polygon = None
+    def _saved_polygon(self, src: Path):
+        # В пределах окна свежая правка важнее временной копии на диске.
+        current = vars(self).get("_pending_polygons", {}).get(src)
+        if current is not None:
+            return list(current)
         try:
             data = json.loads(self._mask_path(src).read_text("utf-8"))
-        except (OSError, ValueError):
-            return
-        polygon = data.get("polygon") if isinstance(data, dict) else None
-        if isinstance(polygon, list) and len(polygon) >= 3:
-            try:
-                self.mask_polygon = [(float(x), float(y)) for x, y in polygon]
-            except (TypeError, ValueError):
-                self.mask_polygon = None
+            points = data.get("polygon") if isinstance(data, dict) else None
+            if isinstance(points, list) and len(points) >= 3:
+                polygon = [(float(x), float(y)) for x, y in points]
+                if all(0 <= x <= 1 and 0 <= y <= 1 for x, y in polygon):
+                    return polygon
+        except (OSError, TypeError, ValueError, OverflowError):
+            pass
+        return None
 
-    def _save_mask_polygon(self, src: Path) -> None:
+    def _load_mask_polygon(self, src: Path) -> None:
+        self._mask_source = src
+        self.mask_polygon = self._saved_polygon(src)
+        self._mask_points = list(self.mask_polygon or [])
+        self._fast_token = getattr(self, "_fast_token", 0) + 1
+
+    def _save_mask_polygon(self, src: Path) -> bool:
+        if not self.mask_polygon:
+            return False
+        self._mask_source = src
+        pending = vars(self).setdefault("_pending_polygons", {})
+        pending[src] = list(self.mask_polygon)
         try:
             self._mask_path(src).write_text(
                 json.dumps({"polygon": self.mask_polygon}, ensure_ascii=False), "utf-8")
         except OSError as exc:
-            self.log_line(f"Не удалось сохранить контур: {exc}")
+            self.log_line(i18n.translate("Не удалось сохранить контур. Правка осталась в памяти окна") + f" — {exc}")
+            return False
+        pending.pop(src, None)
+        return True
+
+    def _polygon_owner(self):
+        # Показанный результат принадлежит исходнику, даже если выделена другая строка.
+        shown = getattr(self, "_preview_src", None)
+        src = vars(self).get("_result_sources", {}).get(shown, shown)
+        if src in self.files and src not in self.results:
+            return src
+        return next((f for f in reversed(self.files)
+                     if f not in self.results and core.kind_of(f) == "video"), None)
 
     def _clean_temp(self) -> None:
         """Убирает временные файлы масок и кадров — при закрытии программы."""
@@ -3902,7 +3942,7 @@ class App(AudioPanelMixin, VideoPanelMixin):
         self._vsize_last = "1000"
         self._vpasses_last = "1"
         self.var_vpasses.set("1")
-        self.var_encoder.set(list(vcore.ENCODERS)[0])
+        self.var_encoder.set(i18n.translate(list(vcore.ENCODERS)[0]))
         self.var_vscan.set(vcore.SCANS[0])
         self.var_vformat.set("MP4")
         self.var_vbitrate.set("Авто (исходник)")
@@ -3960,6 +4000,16 @@ class App(AudioPanelMixin, VideoPanelMixin):
         if src is None:
             messagebox.showinfo(TITLE, i18n.translate("Сначала выберите видеофайл."))
             return
+        src = self._polygon_owner()
+        if src is None:
+            return
+        if vars(self).get("_mask_source") != src:
+            self._load_mask_polygon(src)
+        if src != getattr(self, "_preview_src", None):
+            # Редактировать только поверх своего кадра, не поверх результата.
+            self.tree.selection_set(str(src))
+            self._update_video_plan()
+        self._mask_edit_src = src
         self._mask_edit = True
         self._mask_points = list(self.mask_polygon or [])
         if len(self._mask_points) < 3:
@@ -4095,12 +4145,13 @@ class App(AudioPanelMixin, VideoPanelMixin):
                 return
             if self.var_dmask.get():
                 self.var_dmask.set(False)
-            src = self._current_video_file()
-            if not self.mask_polygon:
-                self.mask_polygon = self._default_polygon()
+            src = self._polygon_owner()
             if src is not None:
-                self._save_mask_polygon(src)
-            self.log_line("Статическая маска: рисуем контур по умолчанию — правьте узлы.")
+                self._load_mask_polygon(src)
+                if not self.mask_polygon:
+                    self.mask_polygon = self._default_polygon()
+                    self._save_mask_polygon(src)
+            self.log_line(i18n.translate("Статическая маска включена."))
         else:
             self._finish_mask_edit()
             self.mask_polygon = None
@@ -4583,7 +4634,7 @@ class App(AudioPanelMixin, VideoPanelMixin):
         self._mask_ai_download_btn.pack(side="left", padx=(8, 0))
         tk.Label(
             ai_box,
-            text=i18n.translate("В интернет программа выходит только по кнопке "
+            text=i18n.translate("В этом окне доступ к сети нужен по кнопке "
                                 "«Скачать модель»; модель проверяется по SHA-256."),
             bg=PANEL2, fg=DIM, font=("Segoe UI", 8), justify="left",
             wraplength=610).pack(anchor="w", pady=(6, 0))
@@ -4880,22 +4931,24 @@ class App(AudioPanelMixin, VideoPanelMixin):
                     self._mask_mode_dialog_closed()
         self._mask_dl_apply_after = False
 
-    def _finish_mask_edit(self) -> None:
+    def _finish_mask_edit(self, *, refresh=True) -> None:
         if not self._mask_edit:
             return
         self._mask_edit = False
         self._mask_drag_index = None
-        self.btn_mask.configure(text="Редактировать маску")
+        self.btn_mask.configure(text=i18n.translate("Редактировать маску"))
         self.hint_mask.configure(text="")
-        src = self._current_video_file()
+        src = getattr(self, "_mask_edit_src", None) or self._current_video_file()
+        self._mask_edit_src = None
         if src is not None and len(self._mask_points) >= 3:
             self.mask_polygon = list(self._mask_points)
-            self._save_mask_polygon(src)
-            self.log_line("Контур маски сохранён")
-            if not self.var_smask.get():
+            if self._save_mask_polygon(src):
+                self.log_line(i18n.translate("Контур маски сохранён"))
+            if self.var_chroma.get() and not self.var_smask.get():
                 self.var_dmask.set(True)
-        self._draw_preview()
-        self._update_video_plan()
+        if refresh:
+            self._draw_preview()
+            self._update_video_plan()
 
     def _fit_preview(self, _event=None) -> None:
         """Высота окна просмотра — под кадр 16:9, чтобы не было полей по краям."""
@@ -4920,6 +4973,8 @@ class App(AudioPanelMixin, VideoPanelMixin):
             self._update_color_studio_button()
             return
         if getattr(self, "_preview_src", None) != src:
+            if getattr(self, "_mask_edit", False) and self._mask_edit_src != src:
+                self._finish_mask_edit(refresh=False)
             if getattr(self, "_preview_src", None) is not None:
                 self._remember_grade_for(self._preview_src)
             self._marker1 = None
@@ -4929,9 +4984,11 @@ class App(AudioPanelMixin, VideoPanelMixin):
             self._preview_src = src
             self._preview_path = None
             self._apply_grade_entry(self._grade_for_file(src))
-            self._load_mask_polygon(src)
+            owner = vars(self).get("_result_sources", {}).get(src, src)
+            self._load_mask_polygon(owner)
+            self.hint_mask.configure(text="")
             if self.mask_polygon:
-                self.hint_mask.configure(text="контур задан")
+                self.hint_mask.configure(text=i18n.translate("контур задан"))
             self._draw_preview()
             self._load_preview(src)
         self._update_color_studio_button()
@@ -5163,6 +5220,7 @@ class App(AudioPanelMixin, VideoPanelMixin):
             if path in self.files:
                 self.files.remove(path)
             self.results.discard(path)
+            self._result_sources.pop(path, None)
             self._cuts.pop(path, None)
             self._rows.pop(path, None)
             if self._selected_by_mode.get(self.mode) == path:
@@ -5695,8 +5753,8 @@ class App(AudioPanelMixin, VideoPanelMixin):
                 "video": {
                     "preset": self.var_vpreset.get(),
                     "size": self.var_vsize.get(),
-                    "encoder": self.var_encoder.get(),
-                    "resolution": self.var_resolution.get(),
+                    "encoder": self._canon(self.var_encoder.get()),
+                    "resolution": self._canon(self.var_resolution.get()),
                     "scan": self.var_vscan.get(),
                     "format": self.var_vformat.get(),
                     "bitrate": self.var_vbitrate.get(),
@@ -5910,6 +5968,16 @@ class App(AudioPanelMixin, VideoPanelMixin):
         self._stop_preview_playback(refresh=False)
         self._save_settings()
         video_opts = self._video_opts()
+        masks = {}
+        if video_mode and not audio_only:
+            for path, _ in items:
+                points = (self.mask_polygon if path == vars(self).get("_mask_source")
+                          and self.mask_polygon else self._saved_polygon(path))
+                if video_opts.get("static_mask") and not points:
+                    messagebox.showwarning(TITLE, i18n.translate("Задайте контур для файла") + " — " + path.name)
+                    return
+                masks[path] = list(points) if points else None
+        self._live_masks = masks
         if video_mode:
             self._remember_current_grade()
             current_src = getattr(self, "_preview_src", None)
@@ -5957,7 +6025,7 @@ class App(AudioPanelMixin, VideoPanelMixin):
             self._draw_chart()
             self._show_steps(core.STAGES)
         threading.Thread(target=self._worker,
-                         args=(items, self.opts(), video_opts, dict(self._cuts)),
+                         args=(items, self.opts(), video_opts, dict(self._cuts), masks),
                          daemon=True).start()
         if video_mode and not audio_only:
             self.root.after(900, self._live_poll)
@@ -5976,6 +6044,8 @@ class App(AudioPanelMixin, VideoPanelMixin):
             self.root.after(700, self._live_poll)
             return
         options = self._video_opts()
+        if self._live_src in self._live_masks:
+            options["mask_polygon"] = self._live_masks[self._live_src]
         if self._live_total is None:
             try:
                 self._live_total = vcore.probe_video(self._live_src)["duration"]
@@ -6065,7 +6135,8 @@ class App(AudioPanelMixin, VideoPanelMixin):
         self.start()
 
     def _worker(self, items: list[tuple[Path, str]], audio_opts: dict, video_opts: dict,
-                cuts: dict[Path, list[tuple[float, float]]]) -> None:
+                cuts: dict[Path, list[tuple[float, float]]],
+                masks: dict | None = None) -> None:
         total = len(items)
         for index, (src, kind) in enumerate(items, start=1):
             base = (index - 1) / total * 100.0
@@ -6084,6 +6155,10 @@ class App(AudioPanelMixin, VideoPanelMixin):
                     self._live_seconds = None
                     self._live_total = None
                     effective = dict(video_opts)
+                    if masks is not None and masks.get(src):
+                        effective["mask_polygon"] = list(masks[src])
+                    elif masks is not None and effective.get("static_mask") and effective.get("preset") != "audio":
+                        raise ValueError(i18n.translate("Задайте контур для файла") + " — " + src.name)
                     entry = (video_opts.get("_color_by_file") or {}).get(str(src))
                     if entry is not None:
                         effective["enhance_params"] = dict(entry.get("enhance") or {})
@@ -6261,20 +6336,25 @@ class App(AudioPanelMixin, VideoPanelMixin):
                                 # применяем к нему чужие настройки повторно:
                                 # показываем с нейтральными ползунками, а при
                                 # желании его можно править как новый исходник.
-                                old_preview = getattr(self, "_preview_src", None)
-                                if old_preview is not None and old_preview != rep["result"]:
-                                    self._remember_grade_for(old_preview)
-                                self._preview_src = rep["result"]
-                                result_key = self._grade_key(rep["result"])
-                                if result_key in self._grade_by_file:
-                                    self._apply_grade_entry(self._grade_for_file(rep["result"]))
-                                else:
-                                    self._apply_grade_entry({
-                                        "enhance": {k: 0 for k in vcore.ENHANCE_PARAMS},
-                                        "wb_gains": None,
-                                        "studio": cstudio.fresh(),
-                                    })
-                                self._load_preview(rep["result"])
+                                vars(self).setdefault("_result_sources", {})[rep["result"]] = src
+                                # Не подменять кадр и контур выбранного А результатом Б.
+                                selection = self.tree.selection()
+                                if not selection or Path(selection[0]) == src:
+                                    old_preview = getattr(self, "_preview_src", None)
+                                    if old_preview is not None and old_preview != rep["result"]:
+                                        self._remember_grade_for(old_preview)
+                                    self._preview_src = rep["result"]
+                                    self._load_mask_polygon(src)
+                                    result_key = self._grade_key(rep["result"])
+                                    if result_key in self._grade_by_file:
+                                        self._apply_grade_entry(self._grade_for_file(rep["result"]))
+                                    else:
+                                        self._apply_grade_entry({
+                                            "enhance": {k: 0 for k in vcore.ENHANCE_PARAMS},
+                                            "wb_gains": None,
+                                            "studio": cstudio.fresh(),
+                                        })
+                                    self._load_preview(rep["result"])
                     else:
                         kbps = int(rep["size"] * 8 / max(rep.get("duration", 1) or 1, 1) / 1000)
                         self.log_line(f"    {rep['before_lufs']:+.1f} LUFS → "
@@ -6379,7 +6459,7 @@ class CodecsWindow(tk.Toplevel):
     """«Кодеки»: что есть и чего нет; обновление ffmpeg — только по кнопке.
 
     Устроено как в TransFormator: таблица «Компонент / Есть / Версия / Для чего»,
-    полоса загрузки и кнопки «Проверить обновление», «Обновить ffmpeg»,
+    полоса загрузки и кнопки «Проверить версию FFmpeg», «Обновить ffmpeg»,
     «Вернуть встроенный», «Отмена», «Закрыть».
     """
 
@@ -6406,7 +6486,7 @@ class CodecsWindow(tk.Toplevel):
         tk.Label(top, text=i18n.translate("Что умеет эта копия программы"), bg=PANEL,
                  fg=TEXT, font=("Segoe UI", 11, "bold")).pack(anchor="w")
         if codecs_kr.UPDATER_OK:
-            intro = ("В интернет программа выходит только по кнопкам ниже: сайт "
+            intro = ("Обновление FFmpeg использует сайт "
                      "gyan.dev, проверка SHA-256. Встроенный ffmpeg остаётся запасным.")
         else:
             intro = ("Обновление ffmpeg — только в Windows. Здесь работает "
@@ -6448,7 +6528,7 @@ class CodecsWindow(tk.Toplevel):
             self.footer, i18n.translate("Бесплатные модели ИИ…"), app._show_free_models)
         self.btn_free_models.master.pack(side="left", padx=(0, 8))
         self.btn_check = app._outline_button(
-            self.footer, i18n.translate("Проверить обновление"), self.check)
+            self.footer, i18n.translate("Проверить версию FFmpeg"), self.check)
         self.btn_update = app._outline_button(
             self.footer, i18n.translate("Обновить ffmpeg"), self.update_ff)
         self.btn_back = app._outline_button(
@@ -6615,8 +6695,8 @@ Reddit и TikTok; это отдельное окно и отдельная за�
 Ctrl+Shift+E — в «Улучшение», Ctrl+Shift+V — в «Видео».
 
 Всё считается на этом компьютере, аудио и видео никуда не отправляются.
-Сам KeyFlows ничего не устанавливает и не скачивает без вашего действия.
-Интернет нужен только по явному нажатию: «Проверить обновление» или
+Кнопка «Обновить KeyFlows…» в справке сверяет версию на GitHub. Если есть новый выпуск, программа предложит открыть его в браузере. Автоматической установки нет.\nСам KeyFlows ничего не устанавливает и не скачивает без вашего действия.
+Интернет нужен по явному нажатию: «Обновить KeyFlows…» в справке, «Проверить версию FFmpeg» или
 «Обновить ffmpeg» в «Кодеках», «Скачать» в окне бесплатных моделей ИИ,
 «Скачать» в загрузчике видео (туда уходит только вставленная ссылка).
 Topaz Video и его модели KeyFlows не ставит и не загружает: это делает
@@ -6814,8 +6894,10 @@ Ctrl+Z — убрать последний вырез, Esc — снять мар
   больше цели; третий не делается. При ручном битрейте выбор заблокирован:
   всегда один проход.
 
-В MP4 переносятся только видео и звук: дорожки субтитров из камер
-контейнер не поддерживает, а звук AC3 переводится в AAC.
+В режиме «MP4 для монтажа» и при извлечении звука используется основная
+аудиодорожка, если она отмечена, иначе первая. В результате одна дорожка.
+В MP4 и MOV без вырезки переносятся субтитры mov_text. Субтитры PGS
+в MP4 не переносятся. Проверьте язык и субтитры в готовом видео.
 При подборе под размер после каждого прохода файл проверяется. В прогрессе
 видны подписи «Кодирую видео · проход 1 из 2» и при необходимости «Кодирую
 видео · проход 2 из 2», между ними — «Проверяю размер». При ручном битрейте
@@ -7090,14 +7172,13 @@ YouTube», «Мягкий плёночный», «Ретро-плёнка», «�
 Кнопка сверху справа открывает окно (перенесено из TransFormator):
 • таблица «Компонент / Есть / Версия / Для чего»: галочка — есть,
   красный крестик — нет;
-• «Проверить обновление» — спросить gyan.dev, какой выпуск ffmpeg последний;
+• «Проверить версию FFmpeg» — спросить gyan.dev, какой выпуск ffmpeg последний;
 • «Обновить ffmpeg» — скачать около 120 МБ, сверить контрольную сумму,
   проверить пробной сборкой и включить; встроенный ffmpeg остаётся запасным;
 • «Вернуть встроенный» — удалить скачанный и снова работать штатным;
 • «Отмена» — прервать загрузку (окно можно закрыть, загрузка продолжится).
 
-В интернет программа выходит только по этим кнопкам и по кнопке «Скачать
-модель» в окне выбора способа маски. После обновления новый ffmpeg работает
+Проверка KeyFlows в справке выполняется отдельно от проверки FFmpeg. После обновления новый ffmpeg работает
 сразу, перезапускать программу не нужно.
 
 
@@ -7114,8 +7195,8 @@ YouTube», «Мягкий плёночный», «Ретро-плёнка», «�
   чтобы вернуть средний цвет экрана.
 • «Улучшения не сработали» — при копировании потоков картинка не меняется.
   Выберите пресет с перекодированием (сжатие или конвертацию).
-• «Пропал звук или субтитры» — в MP4 кладутся только видео и звук;
-  субтитры из камер контейнер не поддерживает.
+• «Пропал звук или субтитры» — сверьте основную дорожку в исходнике.
+  При вырезке субтитры не переносятся. Для MP4 без вырезки нужен mov_text.
 • «Во время воспроизведения нет маски» — так задумано: в движении показывается
   исходник с цветом; маска возвращается на паузе и при покадровом шаге.
 • «В просмотре нет маски» — проверьте кнопку «Маска: вкл/выкл» рядом с ▶;
@@ -7375,7 +7456,38 @@ HELP_HEADERS = (
 
 
 def help_text() -> str:
-    """Текст справки на текущем языке (английский пока не переведён)."""
+    """Краткая английская справка и полная русская версия."""
+    if i18n.LANG == "en":
+        return f"""KEYFLOWS {VERSION}
+
+QUICK START
+
+Drop a file into the main window or click the drop area. Choose a tab, check your settings and click Start processing. Results are saved beside the original with a new name. Check the result before sharing it.
+
+AUDIO
+
+Use Before and After to compare a short sample. Choose noise reduction, de-essing, normalization, EQ and the output format. These tools process sound. They do not transcribe or translate speech.
+
+VIDEO
+
+Choose an editing preset, a size target, conversion or audio extraction. A selected height can enlarge or reduce a video. Choose Same as source to keep its height. Set the two markers to edit a range. Use Color grading for corrections and scopes. Draw a separate static mask for each source before processing a batch.
+
+Check the audio language before exporting. Editing and extraction use the default audio track, or the first if none is marked. MP4 text subtitles (mov_text) are retained on uncut MP4/MOV exports. Cuts drop subtitles. Check the output, especially with multiple tracks.
+
+ENHANCE
+
+Use Ctrl+Shift+E on the Video tab to send the selection to Enhance. Use Ctrl+Shift+V to send the result back. Compare a short preview before rendering. Topaz is optional and installed separately. Free models can be downloaded from Codecs.
+
+DOWNLOAD VIDEO
+
+Paste a single public video URL, choose a quality limit and a folder, then click Download. Use only content you have permission to download. Do not share sign-in files.
+
+UPDATES
+
+Check for KeyFlows updates contacts GitHub only when clicked. Confirm to open the release page in your browser. Nothing is installed automatically. Check FFmpeg version under Codecs checks the media tool separately.
+
+The complete Russian manual is available in Russian mode. Open README for release notes."""
+
     return HELP_TEXT
 
 
@@ -7426,6 +7538,10 @@ class HelpWindow(tk.Toplevel):
         readme = app._outline_button(foot, i18n.translate("Открыть README"),
                                      self.open_readme)
         readme.master.pack(side="left")
+        self.check_button = app._outline_button(
+            foot, i18n.translate("Обновить KeyFlows…"), self.check_release)
+        self.check_button.master.pack(side="left", padx=8)
+        self._release_job = None
         close_btn = app._outline_button(foot, i18n.translate("Закрыть"), self.close)
         close_btn.master.pack(side="right")
 
@@ -7441,20 +7557,67 @@ class HelpWindow(tk.Toplevel):
         self.text.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")
         self.text.pack(side="left", fill="both", expand=True)
-        self.text.insert("1.0", help_text())
         self.text.tag_configure("h", font=("Segoe UI", 10, "bold"),
                                 foreground=ACCENT, spacing1=10, spacing3=2)
         self.text.tag_configure("k", font=("Consolas", 9), background=PANEL2)
-        # заголовок — это отдельная строка целиком: «ЧТО НОВОГО В 3.16» есть
-        # внутри «ЧТО НОВОГО В 3.16.1», поиск по подстроке берёт не ту строку
-        for number, line in enumerate(help_text().splitlines(), start=1):
-            if line.strip() in HELP_HEADERS:
-                self.text.tag_add("h", f"{number}.0", f"{number}.end")
+        self._insert_help()
         self.text.configure(state="disabled")
 
         self._start_anim()
         self.protocol("WM_DELETE_WINDOW", self.close)
         self.bind("<Escape>", lambda _e: self.close())
+
+    def retranslate(self):
+        self.title(i18n.translate("Справка — KeyFlows"))
+        self.text.configure(state="normal")
+        self.text.delete("1.0", "end")
+        self._insert_help()
+        self.text.configure(state="disabled")
+
+    def _insert_help(self):
+        for line in help_text().splitlines():
+            heading = line.strip() in HELP_HEADERS or (i18n.LANG == "en" and line.isupper())
+            self.text.insert("end", line + "\n", ("h",) if heading else ())
+
+    def check_release(self) -> None:
+        """Сеть работает в отдельном потоке, Tk — только в основном."""
+        if self._release_job is not None:
+            return
+        self.check_button.configure(state="disabled", text=i18n.translate("Проверяю…"))
+        results = queue.SimpleQueue()
+
+        def worker():
+            try:
+                results.put(keyflows_release.latest())
+            except Exception:
+                results.put(None)
+
+        def poll():
+            try:
+                tag = results.get_nowait()
+            except queue.Empty:
+                self._release_job = self.after(120, poll)
+                return
+            self._release_job = None
+            self.check_button.configure(state="normal", text=i18n.translate("Обновить KeyFlows…"))
+            if tag is None:
+                messagebox.showwarning(TITLE, i18n.translate("Не удалось проверить обновления KeyFlows. Повторите позже."), parent=self)
+            elif keyflows_release.version(tag) <= keyflows_release.version(VERSION):
+                messagebox.showinfo(TITLE, i18n.translate("Новых версий нет.") + f" KeyFlows {VERSION}", parent=self)
+            else:
+                msg = f"KeyFlows {VERSION} → {tag}\n" + i18n.translate("Открыть официальный выпуск на GitHub для скачивания?")
+                if messagebox.askyesno(TITLE, msg, parent=self):
+                    import webbrowser
+                    url = keyflows_release.release_url(tag)
+                    try:
+                        opened = webbrowser.open(url)
+                    except (OSError, webbrowser.Error):
+                        opened = False
+                    if not opened:
+                        messagebox.showinfo(TITLE, url, parent=self)
+
+        threading.Thread(target=worker, daemon=True).start()
+        self._release_job = self.after(120, poll)
 
     # --- шапка: QR-коды справа ----------------------------------------------
     def _build_donate(self, parent: tk.Frame) -> None:
@@ -7540,6 +7703,9 @@ class HelpWindow(tk.Toplevel):
                 self.after_cancel(self._anim_job)
             except tk.TclError:
                 pass
+        if self._release_job is not None:
+            self.after_cancel(self._release_job)
+            self._release_job = None
         self.app.help_win = None
         self.destroy()
 

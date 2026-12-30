@@ -189,6 +189,7 @@ def _run_with_progress(args: list[str], total: float, report, scale: float = 1.0
     cmd = [_ffmpeg(), "-hide_banner", "-loglevel", "error", "-y", *args,
            "-progress", "pipe:1", "-stats_period", "0.2", "-nostats"]
     errors = tempfile.TemporaryFile()
+    p = None
     try:
         p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=errors,
                              creationflags=CREATE_NO_WINDOW)
@@ -221,6 +222,11 @@ def _run_with_progress(args: list[str], total: float, report, scale: float = 1.0
             raise RuntimeError(reason)
     finally:
         errors.close()
+        if p is not None:
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+            p.stdout.close()
 
 
 def kind_of(path: Path) -> str:
@@ -2041,11 +2047,11 @@ def _process_segmented(src: Path, dst: Path, info: dict, duration: float, kbps: 
         _concat_video(parts, video_only)
         if audio_ranges is not None:
             if info.get("acodec"):
-                _mux_audio_cut(video_only, src, dst, container, audio_ranges)
+                _mux_audio_cut(video_only, src, dst, container, audio_ranges, info.get("audio_index", 0))
             else:
                 _remux_video(video_only, dst, container)
         else:
-            _mux_audio(video_only, src, dst, container)
+            _mux_audio(video_only, src, dst, container, info.get("audio_index", 0), info.get("subtitle_args", []))
         for part in parts:
             part.unlink(missing_ok=True)
         video_only.unlink(missing_ok=True)
@@ -2077,6 +2083,40 @@ def plan_mb(duration: float, target_mb: float) -> float | None:
     return target_mb or None
 
 
+def _stream_plan(src, info, container, cuts, log):
+    """Выбор звука в ветках с явным -map. Номера относительны к типу потока."""
+    import video_details
+    try:
+        streams = video_details.streams_for_export(src)
+    except (OSError, RuntimeError, KeyError) as exc:
+        log(f"⚠ ffprobe: {exc}. Проверьте звук и субтитры результата.")
+        return 0, []
+    videos = [s for s in streams if s.get("codec_type") == "video"
+              and not s.get("disposition", {}).get("attached_pic")]
+    if videos:
+        # При явном добавлении субтитров не подменять основное видео обложкой.
+        best = max(videos, key=lambda s: (s.get("disposition", {}).get("default", 0),
+                                          s.get("width", 0) * s.get("height", 0)))
+        info["video_map"] = "0:" + str(int(best["index"]))
+    audio = [s for s in streams if s.get("codec_type") == "audio"]
+    index = next((i for i, s in enumerate(audio) if s.get("disposition", {}).get("default")), 0)
+    if audio:
+        selected = audio[index]
+        info["acodec"] = selected.get("codec_name") or info.get("acodec", "")
+        if len(audio) > 1:
+            language = selected.get("tags", {}).get("language", "und")
+            log(f"⚠ Основной звук {index+1}/{len(audio)} ({language}). В результате одна дорожка.")
+    subs = [s for s in streams if s.get("codec_type") == "subtitle"]
+    mapping = []
+    if container in ("mp4", "mov") and not cuts:
+        for i, sub in enumerate(subs):
+            if sub.get("codec_name") == "mov_text":
+                mapping.extend(["-map", f"0:s:{i}"])
+    if subs and (cuts or container in ("mp4", "mov")) and len(mapping) // 2 < len(subs):
+        log("⚠ Часть субтитров не будет перенесена. Проверьте формат и вырезки.")
+    return index, mapping + (["-c:s", "copy"] if mapping else [])
+
+
 def _process_impl(src: Path, opts: dict, log=print, on_progress=None, on_stage=None) -> dict:
     """Обработка одного видеофайла. Результат — рядом с исходником."""
     raw_report = on_progress or (lambda _v: None)
@@ -2105,7 +2145,7 @@ def _process_impl(src: Path, opts: dict, log=print, on_progress=None, on_stage=N
     scan = SCAN_CODES.get(opts.get("scan", SCANS[0]), "progressive")
     manual = manual_bitrate(opts.get("bitrate_kbps"))
 
-    info = probe_video(src)
+    info = dict(probe_video(src))
     duration = max(float(info["duration"]), 0.1)
     # Ручной битрейт и цель по размеру — взаимоисключающие режимы.
     # При ручном битрейте размер всегда «Авто»: цель не берём ни из полей,
@@ -2119,6 +2159,9 @@ def _process_impl(src: Path, opts: dict, log=print, on_progress=None, on_stage=N
     if cuts and not chunks:
         raise RuntimeError("нельзя вырезать весь ролик целиком")
 
+    ai, subtitle_args = _stream_plan(src, info, container if preset != "audio" else "", cuts, log)
+    info["audio_index"] = ai
+    info["subtitle_args"] = subtitle_args
     if preset == "audio":
         if not info["acodec"]:
             raise RuntimeError("в видео нет звуковой дорожки")
@@ -2143,12 +2186,12 @@ def _process_impl(src: Path, opts: dict, log=print, on_progress=None, on_stage=N
             args = ["-y"]
             for start, length in chunks:
                 args += ["-ss", f"{start:.3f}", "-t", f"{length:.3f}", "-i", str(src)]
-            labels = "".join(f"[{index}:a:0]" for index in range(len(chunks)))
+            labels = "".join(f"[{index}:a:{ai}]" for index in range(len(chunks)))
             args += ["-filter_complex",
                      f"{labels}concat=n={len(chunks)}:v=0:a=1[a]",
                      "-map", "[a]", "-c:a", spec["codec"]]
         else:
-            args = ["-i", str(src), "-vn", "-map", "0:a:0", "-c:a", spec["codec"]]
+            args = ["-i", str(src), "-vn", "-map", f"0:a:{ai}", "-c:a", spec["codec"]]
         if spec["lossy"]:
             args += ["-b:a", f"{bitrate}k"]
         args += ["-ar", str(rate), "-ac", str(channels)]
@@ -2232,8 +2275,8 @@ def _process_impl(src: Path, opts: dict, log=print, on_progress=None, on_stage=N
         log("  копирую видео и звук без перекодирования…" if info["acodec"] == "aac"
             else "  копирую видео без перекодирования, звук — в AAC…")
         stage(STAGES[1])
-        _run_with_progress(["-i", str(src), "-map", "0:v:0?", "-map", "0:a:0?",
-                            "-c:v", "copy", *audio, "-movflags", "+faststart", str(dst)],
+        _run_with_progress(["-i", str(src), "-map", "0:v:0?", "-map", f"0:a:{ai}?",
+                            "-c:v", "copy", *audio, *subtitle_args, "-movflags", "+faststart", str(dst)],
                            duration, report, 100.0)
         report(100.0)
         return {"source": src, "result": dst, "size": dst.stat().st_size,
@@ -2437,7 +2480,7 @@ def _process_impl(src: Path, opts: dict, log=print, on_progress=None, on_stage=N
                 )
                 args = ["-i", str(src), "-i", str(person_mask_path),
                         "-filter_complex", graph,
-                        "-map", "[v]", "-map", "0:a:0?"]
+                        "-map", "[v]", "-map", f"0:a:{ai}?"]
                 args += _encoder_args(encoder, current, container, scan)
                 args += _audio_args(container)
                 args += ["-t", f"{duration:.3f}"]
@@ -2457,20 +2500,24 @@ def _process_impl(src: Path, opts: dict, log=print, on_progress=None, on_stage=N
                         f"[2:v]format=rgba[g];"
                         f"[g][m]alphamerge[ga];[0:v]{chain}[base];"
                         f"[base][ga]overlay=0:0:format=auto:shortest=1[v]",
-                        "-map", "[v]", "-map", "0:a:0?"]
+                        "-map", "[v]", "-map", f"0:a:{ai}?"]
                 args += _encoder_args(encoder, current, container, scan)
                 args += _audio_args(container)
                 args += ["-t", f"{duration:.3f}"]
             else:
                 args = ["-i", str(src)]
                 if copy_streams:
-                    # те же дорожки, что у копирования (первые видео и звук), а не
+                    # те же дорожки, что у копирования (первое видео и основной звук), а не
                     # выбор ffmpeg «по умолчанию»; прочие перекодирования — как раньше
-                    args += ["-map", "0:v:0", "-map", "0:a:0?"]
+                    args += ["-map", "0:v:0", "-map", f"0:a:{ai}?"]
                 if filters:
                     args += ["-vf", filters]
                 args += _encoder_args(encoder, current, container, scan)
                 args += _audio_args(container)
+            if subtitle_args:
+                if "-map" not in args:
+                    args += ["-map", info.get("video_map", "0:V:0?"), "-map", f"0:a:{ai}?"]
+                args += subtitle_args
             if container in ("mp4", "mov"):
                 args += ["-movflags", "+faststart"]
             args += ["-pix_fmt", "yuv420p", str(dst)]
@@ -2582,27 +2629,30 @@ def _concat_video(parts: list[Path], out_path: Path) -> None:
           str(out_path)])
 
 
-def _mux_audio(video: Path, src: Path, dst: Path, container: str) -> None:
-    args = ["-y", "-i", str(video), "-i", str(src), "-map", "0:v:0", "-map", "1:a:0?",
+def _mux_audio(video: Path, src: Path, dst: Path, container: str,
+               ai: int = 0, subtitle_args=()) -> None:
+    args = ["-y", "-i", str(video), "-i", str(src), "-map", "0:v:0", "-map", f"1:a:{ai}?",
             "-c:v", "copy"]
+    args += [arg.replace("0:s:", "1:s:") for arg in subtitle_args]
     args += (["-c:a", "libopus", "-b:a", "128k"] if container == "webm"
              else ["-c:a", "aac", "-b:a", f"{AUDIO_KBPS}k"])
     if container in ("mp4", "mov"):
         args += ["-movflags", "+faststart"]
-    args += ["-shortest", str(dst)]
-    _run(args)
+    if not subtitle_args:
+        args.append("-shortest")
+    _run(args + [str(dst)])
 
 
 def _mux_audio_cut(video: Path, src: Path, dst: Path, container: str,
-                   chunks: list[tuple[float, float]]) -> None:
+                   chunks: list[tuple[float, float]], ai: int = 0) -> None:
     """Добавить звук только с оставшихся частей ролика (-ss/-t, как у видео)."""
     args = ["-y", "-i", str(video)]
     for start, length in chunks:
         args += ["-ss", f"{start:.3f}", "-t", f"{length:.3f}", "-i", str(src)]
     if len(chunks) == 1:
-        args += ["-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy"]
+        args += ["-map", "0:v:0", "-map", f"1:a:{ai}", "-c:v", "copy"]
     else:
-        labels = "".join(f"[{index}:a:0]" for index in range(1, len(chunks) + 1))
+        labels = "".join(f"[{index}:a:{ai}]" for index in range(1, len(chunks) + 1))
         graph = f"{labels}concat=n={len(chunks)}:v=0:a=1[a]"
         args += ["-filter_complex", graph, "-map", "0:v:0", "-map", "[a]",
                  "-c:v", "copy"]

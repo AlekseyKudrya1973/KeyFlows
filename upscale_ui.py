@@ -989,9 +989,9 @@ class EnhancerPage:
         if path:
             self.load_source(Path(path))
 
-    def load_source(self, path: Path) -> None:
-        if self.busy_kind:
-            return
+    def load_source(self, path: Path, *, report_error=True) -> bool:
+        if self.busy_kind or self.batch_running:
+            return False
         try:
             path = Path(path)
             if not path.is_file():
@@ -1002,8 +1002,10 @@ class EnhancerPage:
             if float(info.get("duration") or 0) <= 0 or int(info.get("width") or 0) < 16:
                 raise RuntimeError(self._t("не удалось прочитать параметры видео", "cannot read video info"))
         except Exception as exc:                       # noqa: BLE001
+            if not report_error:
+                raise
             messagebox.showerror(uc_messages_title(self), self._t("Не удалось открыть видео: ", "Could not open the video: ") + str(exc))
-            return
+            return False
         self.source = path
         self.info = info
         fps = float(info.get("fps") or 0)
@@ -1048,6 +1050,8 @@ class EnhancerPage:
             self.app._update_tabs()
         except (AttributeError, tk.TclError):
             pass
+
+        return True
 
     def _sync_position_scale(self) -> None:
         if self.info is None:

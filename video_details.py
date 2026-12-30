@@ -43,17 +43,39 @@ def _run_json(args: list[str]) -> dict:
     exe = ffprobe_path()
     if not exe:
         raise RuntimeError("ffprobe.exe не найден")
-    proc = subprocess.run(
-        [exe, "-v", "error", "-print_format", "json", *args],
-        capture_output=True, creationflags=CREATE_NO_WINDOW,
-    )
+    # Windows-сборки ffprobe с узким argv искажают пути вне кодовой страницы.
+    # fd: получает обычный открытый файл с возможностью перемотки, без копии.
+    path = args[-1]
+    if sys.platform == "win32" and not path.isascii():
+        with open(path, "rb") as source:
+            proc = subprocess.run(
+                [exe, "-v", "error", "-print_format", "json", *args[:-1], "fd:"],
+                stdin=source, capture_output=True, creationflags=CREATE_NO_WINDOW,
+            )
+    else:
+        proc = subprocess.run(
+            [exe, "-v", "error", "-print_format", "json", *args],
+            capture_output=True, creationflags=CREATE_NO_WINDOW,
+        )
     if proc.returncode != 0:
         reason = proc.stderr.decode("utf-8", "replace").strip()
         raise RuntimeError(reason or "ffprobe завершился с ошибкой")
     try:
-        return json.loads(proc.stdout.decode("utf-8", "replace") or "{}")
+        data = json.loads(proc.stdout.decode("utf-8", "replace") or "{}")
+        if data.get("format", {}).get("filename") == "fd:":
+            data["format"]["filename"] = path
+        return data
     except ValueError as exc:
         raise RuntimeError(f"ffprobe вернул непонятный ответ: {exc}") from exc
+
+
+def streams_for_export(path: Path) -> list[dict]:
+    """Только параметры выбора дорожек, без анализа кадров и пакетов."""
+    return _run_json([
+        "-show_streams", "-show_entries",
+        "stream=index,codec_type,codec_name,width,height:stream_disposition=default,attached_pic:stream_tags=language",
+        str(path),
+    ])["streams"]
 
 
 def probe_all(path: Path) -> dict:

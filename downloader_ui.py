@@ -12,6 +12,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import downloader_core as dc
+import i18n
 from ui_theme import (ACCENT, ACCENT_HOVER, BORDER, DIM, GREEN, MUTED, ORANGE, PANEL,
                       PANEL2, STOP_COLOR, STOP_HOVER, TEXT)
 from ui_widgets import ProgressBar
@@ -247,10 +248,21 @@ class DownloaderWindow(tk.Toplevel):
         self.bind("<KeyPress>", self._on_handoff_hotkey, add="+")
         self.combo_quality.bind("<<ComboboxSelected>>", lambda _e: self._persist_settings())
         self.combo_browser.bind("<<ComboboxSelected>>", self._browser_selected)
+        self.retranslate()
         self._install_paste_bindings(self)
+
         self._set_busy(False)
         self._poll_id = self.after(100, self._poll)
         self.after(80, self._focus_url_if_empty)
+
+    def retranslate(self):
+        self.title(i18n.translate("Скачать видео — KeyFlows"))
+        self.app._translate(self, i18n.TABLE if self.app.lang == "en" else
+                            {v: k for k, v in i18n.TABLE.items()})
+        suffix = "  ·  default 1080p" if self.app.lang == "en" else "  ·  по умолчанию 1080p"
+        for label in self.body.winfo_children():
+            if isinstance(label, tk.Label) and label.cget("text").startswith(dc.SUPPORTED_NAMES):
+                label.configure(text=dc.SUPPORTED_NAMES + suffix)
 
     def _install_paste_bindings(self, parent) -> None:
         """Ctrl+V на любой кнопке/подписи окна тоже вставляет ссылку в поле URL."""
@@ -318,7 +330,7 @@ class DownloaderWindow(tk.Toplevel):
 
     def _set_state(self, text: str, color: str = TEXT) -> None:
         try:
-            self.lbl_state.configure(text=text, fg=color)
+            self.lbl_state.configure(text=i18n.translate(text), fg=color)
         except tk.TclError:
             pass
 

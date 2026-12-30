@@ -164,7 +164,7 @@ def _program_files() -> Path:
     return Path(os.environ.get("ProgramFiles") or r"C:\Program Files")
 
 
-def topaz_install() -> tuple[Path, Path] | None:
+def topaz_install(*, validate=False) -> tuple[Path, Path] | None:
     """Вернуть (ffmpeg.exe Topaz, папка моделей) или None, если движок не найден."""
     ff_candidates: list[Path] = []
     custom = os.environ.get("KEYFLOWS_TOPAZ_FFMPEG")
@@ -184,6 +184,10 @@ def topaz_install() -> tuple[Path, Path] | None:
         for models in model_candidates:
             if (models / "iris-2.json").is_file():
                 return ff, models
+        if validate:
+            raise RuntimeError("Topaz Video найден, но нет каталога моделей с iris-2.json")
+    if validate and custom:
+        raise RuntimeError("Проверьте путь к указанному FFmpeg Topaz")
     return None
 
 
@@ -737,9 +741,9 @@ def matching_frames(source: Path, preview: Path, start_frame: int):
 
 def selftest() -> str:
     """Быстрая проверка без запуска GPU: движок, фильтр, модели, команда."""
-    found = topaz_install()
+    found = topaz_install(validate=True)
     if not found:
-        return "Улучшайзер: ОШИБКА — Topaz Video с локальными моделями не найден"
+        return "Topaz Video: пропущено — установка с локальными моделями не обнаружена"
     ffmpeg, models_dir = found
     tvai_models = [m for m in MODELS if m.backend == "tvai"]
     if not all((models_dir / f"{m.model_id}.json").is_file() for m in tvai_models):

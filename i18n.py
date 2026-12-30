@@ -12,7 +12,7 @@ LANG = "ru"
 # точные совпадения
 TABLE = {
     # окно и верхняя панель
-    "Сделай красиво": "Make it beautiful",
+    "Сделай красиво": "Start processing",
     "Цветокоррекция…": "Color grading…",
     "Сначала выберите видео — окно цветокоррекции работает с текущим роликом.":
         "Choose a video first — the color grading window works with the current clip.",
@@ -239,8 +239,8 @@ TABLE = {
     "⚠ Ошибка проверки RVM ResNet50": "⚠ RVM ResNet50 check failed",
     "⚠ RVM ResNet50 недоступен": "⚠ RVM ResNet50 is unavailable",
     "Модель:": "Model:",
-    "В интернет программа выходит только по кнопке «Скачать модель»; модель проверяется по SHA-256.":
-        "The program goes online only via the “Download model” button; the model is "
+    "В этом окне доступ к сети нужен по кнопке «Скачать модель»; модель проверяется по SHA-256.":
+        "This dialog goes online only via the “Download model” button; the model is "
         "verified by SHA-256.",
     "В этой сборке нет модуля MediaPipe — AI-режим недоступен.":
         "This build has no MediaPipe module — the AI mode is unavailable.",
@@ -379,9 +379,9 @@ TABLE = {
     "Кодеки": "Codecs",
     "Кодеки — KeyFlows": "Codecs — KeyFlows",
     "Что умеет эта копия программы": "What this copy of the program can do",
-    "В интернет программа выходит только по кнопкам ниже: сайт gyan.dev, проверка "
+    "Обновление FFmpeg использует сайт gyan.dev, проверка "
     "SHA-256. Встроенный ffmpeg остаётся запасным.":
-        "The program goes online only through the buttons below: the gyan.dev site, "
+        "FFmpeg updates use gyan.dev with a "
         "SHA-256 check. The built-in ffmpeg stays as a fallback.",
     "Обновление ffmpeg — только в Windows. Здесь работает встроенный ffmpeg или "
     "ffmpeg из системы.":
@@ -510,6 +510,90 @@ SUBST = [
     ("● работаю", "● working"),
     ("● считаю маску", "● computing mask"),
 ]
+
+
+TABLE.update({
+    "Статическая маска включена.": "Static mask enabled.",
+    "Обновить KeyFlows…": "Check for KeyFlows updates…",
+    "Проверить версию FFmpeg": "Check FFmpeg version",
+    "Проверяю…": "Checking…",
+    "Новых версий нет.": "You are up to date.",
+    "Открыть официальный выпуск на GitHub для скачивания?": "Open the official release on GitHub to download it?",
+    "Не удалось проверить обновления KeyFlows. Повторите позже.": "Could not check for KeyFlows updates. Try again later.",
+    "Нет читаемого видеопотока": "No readable video stream",
+    "Задайте контур для файла": "Draw a mask for this file",
+    "Не удалось сохранить контур. Правка осталась в памяти окна": "Mask kept in memory. Could not save it",
+    "Контур маски сохранён": "Mask outline saved",
+    "контур задан": "Outline set",
+    "CPU (x264) — качественнее": "CPU (x264) — higher quality",
+    "Скачать видео…": "Download video…",
+    "Скачать видео": "Download video",
+    "Скачать видео — KeyFlows": "Download video — KeyFlows",
+    "Ссылка на видео": "Video URL",
+    "Вставить": "Paste",
+    "Очистить": "Clear",
+    "Качество": "Quality",
+    "Куда сохранять": "Save to",
+    "Обзор…": "Browse…",
+    "Выбрать…": "Choose…",
+    "Скачать": "Download",
+    "Отменить загрузку": "Cancel download",
+    "Открыть видео": "Open video",
+    "В «Улучшение» →": "To Enhance →",
+    "В «Видео» →": "To Video →",
+    "Вставьте ссылку и нажмите «Скачать».": "Paste a URL and click Download.",
+    "Если у ролика нет выбранного качества, скачается лучшее доступное, но не выше предела.": "The best available quality up to your selected limit will be used.",
+    "Cookies.txt (необязательно, если сайт требует вход):": "Cookies.txt (optional, for sign-in):",
+    "Войти через браузер, где вы уже вошли в YouTube:": "Use a browser already signed in to YouTube:",
+    "Убрать шум (De-Noise)": "Reduce noise",
+    "Приглушить вдохи и чмоки": "Reduce breaths and mouth clicks",
+    "Сделать стерео": "Convert to stereo",
+    "Убрать шипящие (De-Esser)": "Reduce sibilance",
+    "Нормализация": "Normalization",
+    "По пику (−1 дБ)": "Peak (−1 dB)",
+    "Громкость (после нормализации)": "Volume after normalization",
+    "Сила обработки": "Processing strength",
+    "Мягко": "Light",
+    "Средне": "Medium",
+    "Сильно": "Strong",
+    "Что сделать": "Processing options",
+    "▶ До": "▶ Before",
+    "▶ После": "▶ After",
+    "◀ −5 с": "◀ −5 s",
+    "+5 с ▶": "+5 s ▶",
+    "Эквалайзер": "Equalizer",
+    "Маркер 1": "Marker 1",
+    "Маркер 2": "Marker 2",
+    "Маска: вкл": "Mask on",
+    "Маска: выкл": "Mask off",
+    "−1 кадр": "−1 frame",
+    "+1 кадр": "+1 frame",
+    "Цвет и свет": "Color and light",
+    "Баланс белого": "White balance",
+    "нейтрально · можно выбрать точку": "Neutral · pick a point",
+    "Температура:": "Temperature:",
+    "Оттенок:": "Tint:",
+    "Освещение": "Lighting",
+    "Экспозиция:": "Exposure:",
+    "Контрастность:": "Contrast:",
+    "Подсветка:": "Fill light:",
+    "Белые:": "Whites:",
+    "Чёрные:": "Blacks:",
+    "Перетащите файл — здесь появятся параметры и план.": "Drop a file to see its details and processing plan.",
+    "Перетащите видеофайл — покажу параметры и план сжатия.": "Drop a video to see its details and compression plan.",
+    "Список пуст — перетащите файл или нажмите на рамку": "Drop a file or click the frame to add one",
+    "опрашиваю компьютер…": "Reading system information…",
+    "0 дБ": "0 dB",
+    "ЦП 0%": "CPU 0%",
+    "ГП —": "GPU —",
+    "Редактировать маску": "Edit mask",
+    "Сохранить контур": "Save outline",
+    "Сбер": "Sber",
+    "Cookies читаются локально при нажатии «Скачать» и передаются только сайту этого видео; войдите в YouTube в выбранном браузере. Профиль yt-dlp выбирает автоматически.": "Cookies are read locally when you click Download. Sign in to YouTube in the selected browser. yt-dlp selects the profile automatically.",
+    "KeyFlows использует официальный yt-dlp с открытым кодом. Приватные видео и платный контент без ваших cookies не обходятся; DRM не поддерживается.": "KeyFlows uses the open-source yt-dlp downloader. Access restrictions apply. DRM is not supported.",
+    "Вставьте ссылку на один публичный ролик. Плейлисты не скачиваются. Видео сохраняется локально с лучшим доступным качеством до выбранного предела; если 1080p у ролика нет — будет выбрано лучшее, что есть.": "Paste a link to a single public video. Playlists are not supported. The best quality within your limit will be saved locally.",
+    "Например: https://www.youtube.com/watch?v=…  ·  https://rutube.ru/video/…  ·  https://vk.com/video…  ·  https://www.facebook.com/…/videos/…  ·  https://x.com/…/status/…  ·  https://www.reddit.com/…": "Examples: https://www.youtube.com/watch?v=…  ·  https://rutube.ru/video/…  ·  https://vk.com/video…  ·  https://www.facebook.com/…/videos/…  ·  https://x.com/…/status/…  ·  https://www.reddit.com/…",
+})
 
 
 def set_language(code: str) -> None:
