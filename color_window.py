@@ -1132,6 +1132,31 @@ class ColorStudioWindow(tk.Toplevel):
         except Exception:                              # noqa: BLE001
             pass
 
+    def retranslate(self) -> None:
+        """Язык сменился при открытом окне: переоткрыть его с той же правкой."""
+        if self._closed:
+            return
+        grade = _clone_grade(self.grade)
+        original = _clone_grade(self._original_grade)
+        history = [_clone_grade(item) for item in self._history]
+        index = self._hist_index
+        at = self._at
+        on_commit = self._on_commit
+        strength_history = list(getattr(self, "_strength_history", []))
+        auto_strength = getattr(self, "_auto_strength", 100)
+        source = self.source
+        app = self.app
+        self._close(cleanup=True)
+        new = ColorStudioWindow(app, source, initial_grade=grade,
+                                on_commit=on_commit, initial_at=at)
+        new._original_grade = original
+        new._history = history or [grade]
+        new._hist_index = min(max(0, index), len(new._history) - 1)
+        new._strength_history = strength_history or [auto_strength]
+        new._auto_strength = auto_strength
+        new._update_history_buttons()
+        app.color_studio_win = new
+
     def _t(self, ru: str, en: str) -> str:
         return en if self._lang == "en" else ru
 

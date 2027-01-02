@@ -23,6 +23,7 @@ from pathlib import Path
 
 import job_control
 import color_grade
+import i18n
 
 # Ширина, в которой считается маска: чем мельче, тем грубее её край.
 MASK_WIDTH = 720
@@ -89,6 +90,95 @@ SCANS = ("Прогрессивная", "Верхнее поле первым", "
 SCAN_CODES = {"Прогрессивная": "progressive",
               "Верхнее поле первым": "tff",
               "Нижнее поле первым": "bff"}
+
+# Частота кадров результата. «Как в исходнике» — поведение как раньше.
+FPS_SOURCE = "Как в исходнике"
+FPS_CUSTOM = "Своя…"
+FPS_PRESETS = ("24 к/с", "25 к/с", "30 к/с", "50 к/с", "60 к/с")
+FPS_CHOICES = (FPS_SOURCE, *FPS_PRESETS, FPS_CUSTOM)
+FPS_METHOD_INTERP = "interp"
+FPS_METHOD_DUP = "dup"
+FPS_METHODS = (FPS_METHOD_INTERP, FPS_METHOD_DUP)
+FPS_METHOD_DEFAULT = FPS_METHOD_INTERP
+FPS_MIN = 1.0
+FPS_MAX = 240.0
+
+
+def parse_fps(label, custom=None) -> float | None:
+    """Целевая частота кадров из выбора в окне; None — как в исходнике."""
+    text = str(label or "").strip()
+    if text in ("", FPS_SOURCE, "Same as source"):
+        return None
+    if text in (FPS_CUSTOM, "Custom…"):
+        raw = str(custom if custom is not None else "").strip().replace(",", ".")
+        if not re.fullmatch(r"\d+(?:\.\d+)?", raw):
+            raise ValueError(
+                "Частота кадров: укажите число от 1 до 240, например 30 или 29.97.")
+        value = float(raw)
+    else:
+        match = re.fullmatch(r"(\d+(?:[.,]\d+)?)\s*(?:к/с|fps)", text)
+        if not match:
+            raise ValueError(
+                "Частота кадров: не распознан выбор. Выберите значение из списка.")
+        value = float(match.group(1).replace(",", "."))
+    if not (FPS_MIN <= value <= FPS_MAX):
+        raise ValueError("Частота кадров: допустимо от 1 до 240 к/с.")
+    return round(value, 3)
+
+
+def fps_changed(source_fps, target_fps) -> bool:
+    """Нужно ли менять частоту: совпадение с исходной — не изменение."""
+    if target_fps is None:
+        return False
+    try:
+        source = float(source_fps or 0.0)
+    except (TypeError, ValueError):
+        source = 0.0
+    if source <= 0:
+        return True
+    return abs(source - float(target_fps)) > 0.01
+
+
+def fps_method_used(source_fps, target_fps, method=FPS_METHOD_DEFAULT) -> str:
+    """Интерполяция — только при повышении частоты; иначе кадры повторяются/отбираются."""
+    if (method == FPS_METHOD_INTERP
+            and float(target_fps or 0.0) > float(source_fps or 0.0) + 0.01):
+        return FPS_METHOD_INTERP
+    return FPS_METHOD_DUP
+
+
+def frame_rate_filter(source_fps, target_fps, method=FPS_METHOD_DEFAULT) -> str:
+    """Фильтр ffmpeg для целевой частоты: minterpolate или fps.
+
+    Скорость воспроизведения и длительность не меняются. fps при повышении
+    повторяет кадры, при понижении отбрасывает лишние; minterpolate
+    дорисовывает промежуточные кадры и применяется только при повышении.
+    """
+    if target_fps is None:
+        return ""
+    target = f"{float(target_fps):g}"
+    if fps_method_used(source_fps, target_fps, method) == FPS_METHOD_INTERP:
+        return (f"minterpolate=fps={target}:mi_mode=mci:mc_mode=aobmc:"
+                f"me_mode=bidir:vsbmc=1")
+    return f"fps={target}"
+
+
+def fps_description(source_fps, target_fps, method=FPS_METHOD_DEFAULT) -> str:
+    """Короткое описание способа для плана и журнала."""
+    if fps_method_used(source_fps, target_fps, method) == FPS_METHOD_INTERP:
+        return "интерполяция движения"
+    try:
+        source = float(source_fps or 0.0)
+    except (TypeError, ValueError):
+        source = 0.0
+    if source > 0 and float(target_fps or 0.0) < source - 0.01:
+        return "отбор кадров"
+    return "повторы кадров"
+
+
+def fps_text(value: float) -> str:
+    """Число к/с без лишних нулей: 30, 29.97."""
+    return f"{float(value):g}"
 
 # «Сохранить звук»: популярные форматы и параметры по умолчанию.
 # Набор частот у форматов разный: libvorbis и libopus не принимают все ставки.
@@ -1541,12 +1631,12 @@ def _label(height: int, src_height: int) -> str:
 def _suffix(src: Path, preset: str, container: str, height: int, src_height: int,
             kbps: int) -> str:
     if preset in SUFFIXES:
-        return f" ({SUFFIXES[preset]})"
+        return f" ({i18n.translate(SUFFIXES[preset])})"
     if preset in ("convert", "custom"):
         if container != src.suffix.lower().lstrip("."):
             return ""                       # формат сменился — ничего не добавляем
-        return f" ({_label(height, src_height)} {kbps}к)"
-    return " (красиво)"
+        return i18n.translate(f" ({_label(height, src_height)} {kbps}к)")
+    return f" ({i18n.translate('красиво')})"
 
 
 def preview_name(src: Path, opts: dict) -> str:
@@ -1857,7 +1947,7 @@ def _process_segmented(src: Path, dst: Path, info: dict, duration: float, kbps: 
                        audio_ranges: list[tuple[float, float]] | None = None,
                        masked: bool = True,
                        wb_gains=None, studio: dict | None = None,
-                       passes: int = 1) -> dict:
+                       passes: int = 1, fps_step: str = "") -> dict:
     """Куски по 2 минуты: маска следующего считается, пока кодируется текущий."""
     from concurrent.futures import ThreadPoolExecutor
 
@@ -1871,6 +1961,7 @@ def _process_segmented(src: Path, dst: Path, info: dict, duration: float, kbps: 
         ",".join(x for x in (scan_filter(info, scan),
                              _scale_filter(height, info["height"])) if x),
         params, chroma, wb_gains, studio)
+    plain_chain = ",".join(x for x in (chain, fps_step) if x)
     deint = deinterlace_filter(info) if scan == "progressive" else ""
     # цвет заливки берём с кадра после улучшений (как его увидит зритель),
     # а маску считаем по исходным цветам: усиление зелёного красит футболку
@@ -2026,7 +2117,7 @@ def _process_segmented(src: Path, dst: Path, info: dict, duration: float, kbps: 
                     _encode_segment(src, part, start, length, target_w, target_h, mask_path,
                                     mask_h, fill, fps, encoder, current, container, chain,
                                     feather=feather, scan=scan,
-                                    report=encode_report(index))
+                                    report=encode_report(index), fps_step=fps_step)
                     parts.append(part)
                     with progress_lock:
                         encode_done[index] = 1.0
@@ -2037,7 +2128,7 @@ def _process_segmented(src: Path, dst: Path, info: dict, duration: float, kbps: 
                 stage(pass_label)
                 part = folder / f"part{index}.{container}"
                 _encode_plain_segment(src, part, start, length, target_w, target_h,
-                                      encoder, current, container, chain, scan,
+                                      encoder, current, container, plain_chain, scan,
                                       report=encode_report(index))
                 parts.append(part)
                 with progress_lock:
@@ -2212,6 +2303,21 @@ def _process_impl(src: Path, opts: dict, log=print, on_progress=None, on_stage=N
             "sample_rate": rate, "channels": channels,
         }
 
+    # Частота кадров: при копировании потоков её не изменить — нужен фильтр.
+    fps_method = (opts.get("fps_method")
+                  if opts.get("fps_method") in FPS_METHODS else FPS_METHOD_DEFAULT)
+    target_fps = parse_fps(opts.get("fps"), opts.get("fps_custom"))
+    source_fps = float(info["fps"] or 0.0)
+    fps_change = fps_changed(source_fps, target_fps)
+    if fps_change and scan != "progressive":
+        raise RuntimeError(
+            "Смена частоты кадров работает только с прогрессивной развёрткой. "
+            "Выберите «Прогрессивная».")
+    fps_step = (frame_rate_filter(source_fps or 25.0, target_fps, fps_method)
+                if fps_change else "")
+    fps_mode = (fps_description(float(source_fps or 25.0), target_fps, fps_method)
+                if fps_change else "")
+
     plan = None
     if manual:
         kbps = max(MIN_VIDEO_KBPS, min(MAX_VIDEO_KBPS, manual))
@@ -2259,6 +2365,7 @@ def _process_impl(src: Path, opts: dict, log=print, on_progress=None, on_stage=N
     needs_scale = bool(_scale_filter(height, _display_height(info)))
     copy_ok = (not has_enhance and not person_grade and not dynamic_mask
                and not manual and not cuts
+               and not fps_change
                and info["vcodec"] in MP4_SAFE_V
                and info["acodec"] in MP4_SAFE_A and audio_supported
                and (preset == "mp4" or bool(target_mb and
@@ -2299,6 +2406,12 @@ def _process_impl(src: Path, opts: dict, log=print, on_progress=None, on_stage=N
     scan_step = scan_filter(info, scan)
     filters = build_filters(",".join(x for x in (scan_step, scale) if x), params, chroma,
                             wb_gains, studio)
+    plain_filters = ",".join(x for x in (filters, fps_step) if x)
+    if fps_change:
+        source_text = (fps_text(source_fps) if source_fps > 0
+                       else "неизвестна")
+        log(f"  частота кадров: {source_text} → {fps_text(target_fps)} к/с "
+            f"({fps_mode})")
     if cuts:
         if len(cuts) == 1:
             log(f"  вырезка {cuts[0][0]:.2f}–{cuts[0][1]:.2f} с, "
@@ -2315,7 +2428,7 @@ def _process_impl(src: Path, opts: dict, log=print, on_progress=None, on_stage=N
             border=int(opts.get("mask_border", 0) or 0),
             mask_mode=mask_mode, mask_effort=mask_effort, scan=scan,
             chunks=chunks, audio_ranges=chunks, masked=dynamic_mask,
-            wb_gains=wb_gains, studio=studio, passes=passes)
+            wb_gains=wb_gains, studio=studio, passes=passes, fps_step=fps_step)
     if dynamic_mask and opts.get("pipeline") and duration > SEGMENT_SECONDS * 1.4:
         log("  длинное видео — запускаю конвейер по кускам…")
         return _process_segmented(src, dst, info, duration, kbps, encoder, container,
@@ -2327,7 +2440,7 @@ def _process_impl(src: Path, opts: dict, log=print, on_progress=None, on_stage=N
                                   border=int(opts.get("mask_border", 0) or 0),
                                   mask_mode=mask_mode, mask_effort=mask_effort,
                                   scan=scan, wb_gains=wb_gains, studio=studio,
-                                  passes=passes)
+                                  passes=passes, fps_step=fps_step)
     mask_report = report
     background_report = report
     if dynamic_mask:
@@ -2470,13 +2583,14 @@ def _process_impl(src: Path, opts: dict, log=print, on_progress=None, on_stage=N
                 # maskedmerge работает корректно только с одинаковым форматом
                 # всех трёх входов. После выхода возвращаем обычный RGB:
                 # иначе итоговый кадр может получиться серым.
+                merge_tail = f",{fps_step}" if fps_step else ""
                 graph = (
                     f"[0:v]{prefix}format=gbrp,split=2[b][p];"
                     f"[b]{bg_part}[bg];"
                     f"[p]{p_part}[pp];"
                     f"[1:v]format=gray,scale={w}:{h}:flags=bilinear,"
                     f"format=gbrp[m];"
-                    f"[bg][pp][m]maskedmerge,format=rgb24[v]"
+                    f"[bg][pp][m]maskedmerge,format=rgb24{merge_tail}[v]"
                 )
                 args = ["-i", str(src), "-i", str(person_mask_path),
                         "-filter_complex", graph,
@@ -2488,6 +2602,7 @@ def _process_impl(src: Path, opts: dict, log=print, on_progress=None, on_stage=N
                 w, h = _dims(info, height)
                 fps = info["fps"] or 25.0
                 chain = filters or "null"
+                overlay_tail = f",{fps_step}" if fps_step else ""
                 mask_chain = f"scale={w}:{h}:flags=bilinear"
                 if feather > 0:
                     mask_chain += f",gblur=sigma={feather * h / 1080:.2f}"
@@ -2499,7 +2614,7 @@ def _process_impl(src: Path, opts: dict, log=print, on_progress=None, on_stage=N
                         f"[1:v]{mask_chain},format=gray[m];"
                         f"[2:v]format=rgba[g];"
                         f"[g][m]alphamerge[ga];[0:v]{chain}[base];"
-                        f"[base][ga]overlay=0:0:format=auto:shortest=1[v]",
+                        f"[base][ga]overlay=0:0:format=auto:shortest=1{overlay_tail}[v]",
                         "-map", "[v]", "-map", f"0:a:{ai}?"]
                 args += _encoder_args(encoder, current, container, scan)
                 args += _audio_args(container)
@@ -2510,8 +2625,8 @@ def _process_impl(src: Path, opts: dict, log=print, on_progress=None, on_stage=N
                     # те же дорожки, что у копирования (первое видео и основной звук), а не
                     # выбор ffmpeg «по умолчанию»; прочие перекодирования — как раньше
                     args += ["-map", "0:v:0", "-map", f"0:a:{ai}?"]
-                if filters:
-                    args += ["-vf", filters]
+                if plain_filters:
+                    args += ["-vf", plain_filters]
                 args += _encoder_args(encoder, current, container, scan)
                 args += _audio_args(container)
             if subtitle_args:
@@ -2581,17 +2696,18 @@ def _encode_segment(src: Path, dst: Path, start: float, length: float, w: int, h
                     mask_path: Path, mask_h: int, fill: Path, fps: float,
                     encoder: str, kbps: int, container: str, chain: str = "",
                     feather: float = 7.0, scan: str = "progressive",
-                    report=None) -> None:
+                    report=None, fps_step: str = "") -> None:
     """Кодирует один кусок с маской (без звука) — звук добавим один раз в конце."""
     mask_chain = f"scale={w}:{h}:flags=bilinear"
     if feather > 0:
         mask_chain += f",gblur=sigma={feather * h / 1080:.2f}"
+    overlay_tail = f",{fps_step}" if fps_step else ""
     graph = (
         f"[1:v]{mask_chain},format=gray[m];"
         f"[2:v]format=rgba[g];"
         f"[g][m]alphamerge[ga];"
         f"[0:v]{chain or 'null'}[base];"
-        f"[base][ga]overlay=0:0:format=auto:shortest=1[v]"
+        f"[base][ga]overlay=0:0:format=auto:shortest=1{overlay_tail}[v]"
     )
     args = ["-y", "-ss", f"{start:.3f}", "-t", f"{length:.3f}", "-i", str(src),
             "-f", "rawvideo", "-pix_fmt", "gray", "-s", f"{MASK_WIDTH}x{mask_h}",
@@ -2776,6 +2892,40 @@ def selftest_cut() -> str:
             raise RuntimeError("звук после вырезки пропал")
         return (f"вырез: 2 участка, 4.0 → {info['duration']:.2f} с, "
                 f"звук {info['acodec']} — OK")
+    finally:
+        for path in folder.glob("*"):
+            try:
+                path.unlink()
+            except OSError:
+                pass
+        try:
+            folder.rmdir()
+        except OSError:
+            pass
+
+
+def selftest_fps() -> str:
+    """Проверка частоты кадров в собранном exe: 25 → 30 повторами и интерполяцией."""
+    folder = Path(tempfile.mkdtemp(prefix="krasivo-fps-selftest-"))
+    try:
+        clip = folder / "fps.mp4"
+        _run(["-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25:duration=2",
+              "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+              str(clip)])
+        for method in (FPS_METHOD_DUP, FPS_METHOD_INTERP):
+            dst = folder / f"{method}.mp4"
+            _run(["-y", "-i", str(clip), "-an", "-vf",
+                  frame_rate_filter(25.0, 30.0, method),
+                  "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                  str(dst)])
+            info = probe_video(dst)
+            if abs(info["fps"] - 30.0) > 0.05:
+                raise RuntimeError(
+                    f"{method}: частота {info['fps']}, ожидалось 30")
+            if abs(info["duration"] - 2.0) > 0.25:
+                raise RuntimeError(
+                    f"{method}: длительность {info['duration']:.2f} с, ожидалось 2 с")
+        return "частота кадров: 25 → 30 к/с повторами и интерполяцией — ок"
     finally:
         for path in folder.glob("*"):
             try:

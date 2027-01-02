@@ -718,7 +718,8 @@ class GraphicEq(tk.Canvas):
                              fill=TEXT if value else MUTED, font=("Segoe UI", 7))
             label = f"{core.EQ_BANDS[index]:g}" if core.EQ_BANDS[index] < 1000 \
                 else f"{core.EQ_BANDS[index] / 1000:g}к"
-            self.create_text(x, top - 7, text=label, fill=MUTED, font=("Segoe UI", 7))
+            self.create_text(x, top - 7, text=i18n.translate(label), fill=MUTED,
+                             font=("Segoe UI", 7))
 
 
 class Tooltip:

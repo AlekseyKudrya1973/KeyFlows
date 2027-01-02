@@ -15,12 +15,12 @@ from ui_theme import *      # noqa: F401,F403
 def fmt_size(size: int | float) -> str:
     value = float(size or 0)
     if value >= 1024 ** 3:
-        return f"{value / 1024 ** 3:.2f} ГБ"
+        return i18n.translate(f"{value / 1024 ** 3:.2f} ГБ")
     if value >= 1024 ** 2:
-        return f"{value / 1024 ** 2:.1f} МБ"
+        return i18n.translate(f"{value / 1024 ** 2:.1f} МБ")
     if value >= 1024:
-        return f"{value / 1024:.0f} КБ"
-    return f"{value:.0f} Б"
+        return i18n.translate(f"{value / 1024:.0f} КБ")
+    return i18n.translate(f"{value:.0f} Б")
 
 
 def fmt_duration(seconds: float | str | None) -> str:
@@ -44,8 +44,8 @@ def fmt_bitrate(kbps: float | str | None) -> str:
     if value <= 0:
         return "—"
     if value >= 1000:
-        return f"{value / 1000:.2f} Мбит/с"
-    return f"{value:.0f} кбит/с"
+        return i18n.translate(f"{value / 1000:.2f} Мбит/с")
+    return i18n.translate(f"{value:.0f} кбит/с")
 
 
 def fmt_fps(value: float) -> str:
@@ -259,7 +259,10 @@ class VideoInfoWindow:
 
     def _kv(self, label: str, value) -> None:
         self.details_text.insert("end", f"{i18n.translate(label)}: ", "k")
-        self.details_text.insert("end", f"{value}\n", "v")
+        text = str(value)
+        if "\\" not in text and "://" not in text:
+            text = i18n.translate(text)
+        self.details_text.insert("end", text + "\n", "v")
 
     def _note(self, text: str) -> None:
         self.details_text.insert("end", "\n" + text + "\n", "note")
@@ -389,7 +392,7 @@ class VideoInfoWindow:
                 f"{i18n.translate('средний')} {fmt_bitrate(payload['avg_video_kbps'])} · "
                 f"{i18n.translate('пик')} "
                 f"{fmt_bitrate(max(bar['kbps'] for bar in payload['bars']))} · "
-                f"{i18n.translate('шаг')} {payload['bin_seconds']} с"))
+                f"{i18n.translate('шаг')} {payload['bin_seconds']} {i18n.translate('с')}"))
             self.lbl_status.configure(text=(
                 f"{i18n.translate('Режим кадров')}: "
                 f"{frame_mode_text(vd.frame_mode(self.details['video'][0] if self.details['video'] else {}).get('mode', 'unknown'))} · "
@@ -458,6 +461,7 @@ class VideoInfoWindow:
             f"({i18n.translate('мин')} {scan['gop_duration']['min']:.3f}, "
             f"{i18n.translate('макс')} {scan['gop_duration']['max']:.3f})"
         )
+        line = i18n.translate(line)
         self.lbl_gop_summary.configure(text=line)
         self.gop_text.configure(state="normal")
         self.gop_text.delete("1.0", "end")
@@ -469,7 +473,7 @@ class VideoInfoWindow:
                 f"{'#':>5}  {i18n.translate('начало'):>9}  "
                 f"{i18n.translate('длительность'):>11}  "
                 f"{i18n.translate('пакетов'):>8}  "
-                f"{i18n.translate('размер'):>10}  {'кбит/с':>8}\n",
+                f"{i18n.translate('размер'):>10}  {i18n.translate('кбит/с'):>8}\n",
             )
             limit = min(len(gops), 1000)
             for gop in gops[:limit]:
@@ -486,6 +490,45 @@ class VideoInfoWindow:
                     f"{i18n.translate('из')} {len(gops)}\n",
                 )
         self.gop_text.configure(state="disabled")
+
+    def retranslate(self) -> None:
+        """Перестроить тексты окна после смены языка."""
+        self.win.title(i18n.translate("О видео — KeyFlows"))
+        for button, label in zip(self.tab_buttons, ("Основное", "Битрейт", "GOP")):
+            button.configure(text=i18n.translate(label))
+        info = self.details
+        fmt = info["format"]
+        self.lbl_summary.configure(text=(
+            f"{self.path.name} · {fmt_size(self.path.stat().st_size)} · "
+            f"{fmt_duration(fmt.get('duration'))} · "
+            f"{fmt.get('format_long_name') or '—'}"))
+        stream = info["video"][0] if info["video"] else {}
+        mode = frame_mode_text(vd.frame_mode(stream).get("mode", "unknown"))
+        if self.scan is None:
+            self.lbl_status.configure(text=(
+                f"{i18n.translate('Режим кадров')}: {mode} · "
+                f"{i18n.translate('Считаю пакеты…')}"))
+            self.lbl_bitrate.configure(text=i18n.translate("Считаю пакеты…"))
+            self.lbl_gop_summary.configure(text=i18n.translate("Считаю пакеты…"))
+            self.gop_text.configure(state="normal")
+            self.gop_text.delete("1.0", "end")
+            self.gop_text.insert("1.0", i18n.translate("Считаю пакеты…"))
+            self.gop_text.configure(state="disabled")
+        else:
+            payload = self.scan
+            self.lbl_bitrate.configure(text=(
+                f"{i18n.translate('Видео')}: "
+                f"{i18n.translate('средний')} {fmt_bitrate(payload['avg_video_kbps'])} · "
+                f"{i18n.translate('пик')} "
+                f"{fmt_bitrate(max(bar['kbps'] for bar in payload['bars']))} · "
+                f"{i18n.translate('шаг')} {payload['bin_seconds']} {i18n.translate('с')}"))
+            self.lbl_status.configure(text=(
+                f"{i18n.translate('Режим кадров')}: {mode} · "
+                f"{i18n.translate('Пакеты')}: {payload['packets']} · "
+                f"{i18n.translate('ключевых кадров')}: {payload['keyframes']}"))
+            self._draw_graph()
+            self._render_gop()
+        self._render_details()
 
     # ---------- закрытие ----------
     def close(self) -> None:

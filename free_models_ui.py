@@ -9,21 +9,22 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 import free_models as fm
+import i18n
 from ui_theme import ACCENT, BORDER, MUTED, PANEL, PANEL2, TEXT
 
 
 def human_size(n: float) -> str:
     n = float(n or 0)
     if n < 1024 * 1024:
-        return f"{max(1, round(n / 1024))} КБ"
-    return f"{n / (1024 * 1024):.1f} МБ"
+        return i18n.translate(f"{max(1, round(n / 1024))} КБ")
+    return i18n.translate(f"{n / (1024 * 1024):.1f} МБ")
 
 
 class FreeModelsDialog(tk.Toplevel):
     def __init__(self, app) -> None:
         super().__init__(app.root)
         self.app = app
-        self.title("Бесплатные модели ИИ — KeyFlows")
+        self.title(i18n.translate("Бесплатные модели ИИ — KeyFlows"))
         self.configure(bg=PANEL)
         self.transient(app.root)
         self.resizable(True, True)
@@ -57,11 +58,11 @@ class FreeModelsDialog(tk.Toplevel):
         self.tree = ttk.Treeview(
             table, columns=("state", "size", "purpose", "license"),
             show="tree headings", height=5, selectmode="browse")
-        self.tree.heading("#0", text="Модель")
-        self.tree.heading("state", text="Состояние")
-        self.tree.heading("size", text="Веса")
-        self.tree.heading("purpose", text="Для чего")
-        self.tree.heading("license", text="Лицензия")
+        self.tree.heading("#0", text=i18n.translate("Модель"))
+        self.tree.heading("state", text=i18n.translate("Состояние"))
+        self.tree.heading("size", text=i18n.translate("Веса"))
+        self.tree.heading("purpose", text=i18n.translate("Для чего"))
+        self.tree.heading("license", text=i18n.translate("Лицензия"))
         self.tree.column("#0", width=310)
         self.tree.column("state", width=110, anchor="center")
         self.tree.column("size", width=75, anchor="center")
@@ -114,18 +115,28 @@ class FreeModelsDialog(tk.Toplevel):
             return
         keep = keep or self.selected_key() or fm.DEFAULT_MODEL_KEY
         installed = fm.installed_keys()
+        lang = getattr(self.app, "lang", "ru")
         self.tree.delete(*self.tree.get_children())
         for entry in fm.MODELS:
             ok = entry.key in installed and fm.runtime_exe() is not None
             self.tree.insert(
-                "", "end", iid=entry.key, text=entry.title_ru,
-                values=("✓ установлена" if ok else "не скачана",
-                        f"{entry.download_mb:.1f} МБ", entry.purpose_ru, "BSD-3"),
+                "", "end", iid=entry.key, text=entry.title(lang),
+                values=(i18n.translate("✓ установлена" if ok else "не скачана"),
+                        human_size(entry.download_mb * 1024 * 1024),
+                        entry.purpose_en if lang == "en" else entry.purpose_ru, "BSD-3"),
                 tags=("yes",) if ok else ("no",))
         if self.tree.exists(keep):
             self.tree.selection_set(keep)
             self.tree.focus(keep)
         self._update_buttons()
+
+    def retranslate(self) -> None:
+        self.title(i18n.translate("Бесплатные модели ИИ — KeyFlows"))
+        for column, text in (("#0", "Модель"), ("state", "Состояние"),
+                             ("size", "Веса"), ("purpose", "Для чего"),
+                             ("license", "Лицензия")):
+            self.tree.heading(column, text=i18n.translate(text))
+        self.refresh()
 
     def _busy(self) -> bool:
         return self.worker is not None and self.worker.is_alive()

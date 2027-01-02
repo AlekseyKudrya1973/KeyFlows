@@ -189,8 +189,12 @@ class Regression(unittest.TestCase):
                         app.handoff_video(bad, target)
                 self.assertEqual(app.enhance_page.source, self.src)
                 self.assertNotIn(bad, app.files_by_mode["video"])
-            for tag, consent, opens in [("3.35.8", False, False), ("3.35.10", False, False),
-                                        ("3.35.10", True, True), (None, False, False)]:
+            older = "3.35.8"
+            newer_parts = [int(part) for part in k.VERSION.split(".")]
+            newer_parts[-1] += 1
+            newer = ".".join(map(str, newer_parts))
+            for tag, consent, opens in [(older, False, False), (newer, False, False),
+                                        (newer, True, True), (None, False, False)]:
                 with patch.object(releases, "latest", return_value=tag,
                                   side_effect=None if tag else TimeoutError), \
                      patch.object(k.messagebox, "showinfo") as info, \
@@ -203,12 +207,12 @@ class Regression(unittest.TestCase):
                         app.root.update()
                         time.sleep(.02)
                     self.assertIsNone(help_window._release_job)
-                    self.assertEqual(info.called, tag == "3.35.8")
+                    self.assertEqual(info.called, tag == older)
                     self.assertEqual(warning.called, tag is None)
-                    self.assertEqual(ask.called, tag == "3.35.10")
+                    self.assertEqual(ask.called, tag == newer)
                     self.assertEqual(browser.called, opens)
                     if opens:
-                        browser.assert_called_once_with(releases.RELEASES + "/tag/v3.35.10")
+                        browser.assert_called_once_with(releases.RELEASES + "/tag/v" + newer)
             app.var_lang.set("Русский")
             app._set_language()
             self.assertIn("ЧТО ЭТО", k.help_text())

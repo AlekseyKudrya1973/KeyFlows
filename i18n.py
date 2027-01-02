@@ -295,6 +295,15 @@ TABLE = {
     "Красный": "Red",
     "Зелёный": "Green",
     "Синий": "Blue",
+    "Температура": "Temperature",
+    "Оттенок": "Tint",
+    "Насыщенность": "Saturation",
+    "Экспозиция": "Exposure",
+    "Контрастность": "Contrast",
+    "Подсветка": "Fill light",
+    "Тени": "Shadows",
+    "Белые": "Whites",
+    "Чёрные": "Blacks",
     "Растушёвка": "Feather",
     "Граница": "Border",
     # кнопки
@@ -485,6 +494,7 @@ COMPILED = [(re.compile(ru), en) for ru, en in PATTERNS]
 # замена отдельных слов и кусков внутри строки
 SUBST = [
     ("План:", "Plan:"),
+    ("Итог:", "Result:"),
     ("Улучшения:", "Improvements:"),
     ("Имя файла:", "File name:"),
     ("Файл:", "File:"),
@@ -509,6 +519,48 @@ SUBST = [
     ("○ свободно", "○ idle"),
     ("● работаю", "● working"),
     ("● считаю маску", "● computing mask"),
+    ("Частота кадров:", "Frame rate:"),
+    ("интерполяция движения", "motion interpolation"),
+    ("повторы кадров", "frame duplication"),
+    ("отбор кадров", "frame dropping"),
+    ("нужна прогрессивная развёртка", "progressive scan required"),
+    ("к/с", "fps"),
+    # фрагменты строки плана и итога
+    ("копирую потоки в MP4 — быстро, без потерь",
+     "copying streams into MP4 — fast and lossless"),
+    ("копирую потоки — быстро, без потерь",
+     "copying streams — fast and lossless"),
+    ("копирование потоков без перекодирования",
+     "stream copy without re-encoding"),
+    ("перекодирую под MP4 — копирование недоступно (улучшения, маски, вырезка, уменьшение разрешения или другой кодек)",
+     "re-encoding to MP4 — stream copy unavailable (improvements, masks, cuts, lower resolution, or another codec)"),
+    ("Развёртка: как в источнике", "Scan: same as source"),
+    ("Развёртка:", "Scan:"),
+    ("прогрессивная", "progressive"),
+    ("верхнее поле первым", "top field first"),
+    ("нижнее поле первым", "bottom field first"),
+    ("WebM не поддерживает чересстрочную", "WebM does not support interlaced"),
+    ("CPU x264: NVENC не умеет", "CPU x264: NVENC does not support it"),
+    ("конвертирую в", "converting to"),
+    ("ручной битрейт", "manual bitrate"),
+    ("битрейт задан вручную", "manual bitrate set"),
+    ("один проход", "single pass"),
+    ("проходов: до", "passes: up to"),
+    ("проходов:", "passes:"),
+    ("размер: Авто", "size: Auto"),
+    ("сохранить звук —", "keep audio —"),
+    ("без звука", "no audio"),
+    ("звук ", "audio "),
+    ("стерео", "stereo"),
+    ("моно", "mono"),
+    ("цветокоррекция: человек + фон", "color grading: person + background"),
+    ("цветокоррекция", "color grading"),
+    ("потоки скопированы", "streams copied"),
+    ("перекодировано", "re-encoded"),
+    ("(звук)", "(audio)"),
+    ("параметры уточняются после чтения файла…",
+     "parameters will be refined after reading the file…"),
+    ("в этом видео нет звуковой дорожки", "this video has no audio track"),
 ]
 
 
@@ -544,7 +596,25 @@ TABLE.update({
     "Вставьте ссылку и нажмите «Скачать».": "Paste a URL and click Download.",
     "Если у ролика нет выбранного качества, скачается лучшее доступное, но не выше предела.": "The best available quality up to your selected limit will be used.",
     "Cookies.txt (необязательно, если сайт требует вход):": "Cookies.txt (optional, for sign-in):",
-    "Войти через браузер, где вы уже вошли в YouTube:": "Use a browser already signed in to YouTube:",
+    "Войти через браузер, где вы уже вошли в нужный сайт:": "Use a browser already signed in to the site:",
+    "Частота кадров": "Frame rate",
+    "Как:": "How:",
+    "Повторы кадров": "Frame duplication",
+    "Интерполяция движения": "Motion interpolation",
+    "24 к/с": "24 fps",
+    "25 к/с": "25 fps",
+    "30 к/с": "30 fps",
+    "50 к/с": "50 fps",
+    "60 к/с": "60 fps",
+    "Своя…": "Custom…",
+    "Частота кадров: укажите число от 1 до 240, например 30 или 29.97.":
+        "Frame rate: enter a number from 1 to 240, for example 30 or 29.97.",
+    "Частота кадров: не распознан выбор. Выберите значение из списка.":
+        "Frame rate: unrecognized choice. Pick a value from the list.",
+    "Частота кадров: допустимо от 1 до 240 к/с.":
+        "Frame rate: allowed range is 1 to 240 fps.",
+    "Смена частоты кадров работает только с прогрессивной развёрткой. Выберите «Прогрессивная».":
+        "Changing the frame rate works only with progressive scan. Choose «Progressive».",
     "Убрать шум (De-Noise)": "Reduce noise",
     "Приглушить вдохи и чмоки": "Reduce breaths and mouth clicks",
     "Сделать стерео": "Convert to stereo",
@@ -589,11 +659,407 @@ TABLE.update({
     "Редактировать маску": "Edit mask",
     "Сохранить контур": "Save outline",
     "Сбер": "Sber",
-    "Cookies читаются локально при нажатии «Скачать» и передаются только сайту этого видео; войдите в YouTube в выбранном браузере. Профиль yt-dlp выбирает автоматически.": "Cookies are read locally when you click Download. Sign in to YouTube in the selected browser. yt-dlp selects the profile automatically.",
+    "Cookies читаются локально при нажатии «Скачать» и передаются только сайту этого видео; войдите на нужный сайт (YouTube, Instagram и др.) в выбранном браузере. Профиль yt-dlp выбирает автоматически.": "Cookies are read locally when you click Download. Sign in to the site (YouTube, Instagram, etc.) in the selected browser. yt-dlp selects the profile automatically.",
     "KeyFlows использует официальный yt-dlp с открытым кодом. Приватные видео и платный контент без ваших cookies не обходятся; DRM не поддерживается.": "KeyFlows uses the open-source yt-dlp downloader. Access restrictions apply. DRM is not supported.",
     "Вставьте ссылку на один публичный ролик. Плейлисты не скачиваются. Видео сохраняется локально с лучшим доступным качеством до выбранного предела; если 1080p у ролика нет — будет выбрано лучшее, что есть.": "Paste a link to a single public video. Playlists are not supported. The best quality within your limit will be saved locally.",
-    "Например: https://www.youtube.com/watch?v=…  ·  https://rutube.ru/video/…  ·  https://vk.com/video…  ·  https://www.facebook.com/…/videos/…  ·  https://x.com/…/status/…  ·  https://www.reddit.com/…": "Examples: https://www.youtube.com/watch?v=…  ·  https://rutube.ru/video/…  ·  https://vk.com/video…  ·  https://www.facebook.com/…/videos/…  ·  https://x.com/…/status/…  ·  https://www.reddit.com/…",
+    "Например: https://www.youtube.com/watch?v=…  ·  https://rutube.ru/video/…  ·  https://vk.com/video…  ·  https://www.facebook.com/…/videos/…  ·  https://x.com/…/status/…  ·  https://www.reddit.com/…  ·  https://www.instagram.com/reel/…": "Examples: https://www.youtube.com/watch?v=…  ·  https://rutube.ru/video/…  ·  https://vk.com/video…  ·  https://www.facebook.com/…/videos/…  ·  https://x.com/…/status/…  ·  https://www.reddit.com/…  ·  https://www.instagram.com/reel/…",
 })
+
+# Строки, которые видны в окнах и обновляются уже после их построения.
+TABLE.update({
+    # язык, развёртка, пресеты и форматы
+    "Русский": "Russian",
+    "Авто": "Auto",
+    "Прогрессивная": "Progressive",
+    "Верхнее поле первым": "Top field first",
+    "Нижнее поле первым": "Bottom field first",
+    "прогрессивная": "progressive",
+    "чересстрочная": "interlaced",
+    "верхнее поле первым": "top field first",
+    "нижнее поле первым": "bottom field first",
+    "неизвестно": "unknown",
+    "Плоско": "Flat",
+    "Речь": "Speech",
+    "Подкаст": "Podcast",
+    "Яснее": "Clearer",
+    "Мягкий верх": "Soft highs",
+    "Теплее": "Warmer",
+    "Телефон": "Phone",
+    "WAV 24 бит": "WAV 24-bit",
+    "WAV 16 бит": "WAV 16-bit",
+    "MP3 320 кбит": "MP3 320 kbps",
+    "AIFF 24 бит": "AIFF 24-bit",
+    # подписи ползунков и каналов
+    "Красный": "Red",
+    "Зелёный": "Green",
+    "Синий": "Blue",
+    "Красный:": "Red:",
+    "Зелёный:": "Green:",
+    "Синий:": "Blue:",
+    # очередь и холст
+    "готов": "ready",
+    "готово": "done",
+    "ошибка": "error",
+    "исходник": "source",
+    "план": "plan",
+    "результат": "result",
+    "вход": "input",
+    "до обработки": "before processing",
+    "после обработки": "after processing",
+    "свои настройки": "custom settings",
+    # анализ звука
+    "речь": "speech",
+    "фон": "noise floor",
+    "низ": "rumble",
+    "0,5–3 кГц": "0.5–3 kHz",
+    "3–6 кГц": "3–6 kHz",
+    "шумодав": "denoise",
+    "де-эссер": "de-esser",
+    "вдохи": "breaths",
+    "срез гула": "rumble cut",
+    "шумодав сильнее": "stronger denoise",
+    "стерео": "stereo",
+    "норма −1 дБ": "normalize to −1 dB",
+    "без нормализации": "no normalization",
+    "Сделаю:": "Will do:",
+    "с": "s",
+    "громк.": "vol.",
+    # состояние баланса белого и подсказки
+    "Кликните по серому или белому участку кадра": "Click a gray or white area of the frame",
+    "Сначала выберите видео — появится кадр для выбора точки.":
+        "Select a video first — a frame will appear for picking a point.",
+    "ищу экран…": "looking for the screen…",
+    "Кликайте по краю экрана, ПКМ — убрать точку":
+        "Click the screen edge; right-click removes a point",
+    # загрузчик
+    "1080p — рекомендуется (Full HD)": "1080p — recommended (Full HD)",
+    "720p — легче и меньше": "720p — lighter and smaller",
+    "480p — компактно": "480p — compact",
+    "Оригинал — как у источника (размер и ориентация)":
+        "Original — same as source (size and orientation)",
+    "Не использовать": "Do not use",
+    # кодеки
+    "Бесплатные модели ИИ…": "Free AI models…",
+    "встроенный": "built-in",
+    "скачанный": "downloaded",
+    # бесплатные модели
+    "Бесплатные модели ИИ — KeyFlows": "Free AI models — KeyFlows",
+    "Бесплатные открытые модели ИИ": "Free open-source AI models",
+    "Модель": "Model",
+    "Веса": "Weights",
+    "Для чего": "Purpose",
+    "Лицензия": "License",
+    "Состояние": "State",
+    "не скачана": "not downloaded",
+    "✓ установлена": "✓ installed",
+    "Real-ESRGAN General — универсальная": "Real-ESRGAN General — universal",
+    "Real-ESRGAN Anime — рисунки 2D": "Real-ESRGAN Anime — 2D artwork",
+    "Real-ESRGAN Anime Video x2 — быстрая": "Real-ESRGAN Anime Video x2 — fast",
+    "Реальное видео: детали, шум; может менять буквы":
+        "Real footage: detail, noise; may redraw text",
+    "Только рисованная анимация 2D; не для камеры":
+        "Drawn 2D animation only; not for camera footage",
+    "Быстрая для аниме-видео 2D; не для людей":
+        "Fast 2D anime video; not for live-action people",
+    "Real-ESRGAN работает локально и НЕ требует Topaz Video. Это медленные покадровые модели; они могут менять мелкие буквы и узоры. Сначала посмотрите пробу или короткий отрезок.":
+        "Real-ESRGAN runs locally and does NOT require Topaz Video. These are slow frame-by-frame models; they may redraw small letters and patterns. Preview a still or a short clip first.",
+    "Веса не входят в KeyFlows.exe. Нажмите «Скачать выбранную» — архив (43.4 МБ) загрузится с официального релиза Real-ESRGAN на GitHub и будет проверен по SHA-256. Повторные модели берутся из уже скачанного архива.":
+        "The weights are not included in KeyFlows.exe. Click “Download selected” — the archive (43.4 MB) will be downloaded from the official Real-ESRGAN GitHub release and verified by SHA-256. Later models are taken from the already downloaded archive.",
+    "Лицензия Real-ESRGAN: BSD-3-Clause · движок ncnn-Vulkan, авторы Xintao Wang и сообщество Real-ESRGAN":
+        "Real-ESRGAN license: BSD-3-Clause · ncnn-Vulkan engine, by Xintao Wang and the Real-ESRGAN community",
+    "Открыть папку": "Open folder",
+    "Скачать все": "Download all",
+    "Скачать выбранную": "Download selected",
+    "Удалить выбранную": "Delete selected",
+    # пакетная очередь улучшения
+    "Пакетная очередь улучшения — KeyFlows": "Enhancement batch queue — KeyFlows",
+    "Пакетная очередь улучшения": "Enhancement batch queue",
+    "бесплатная открытая · без Topaz": "free open model · no Topaz",
+    "цвет нейтральный": "neutral color",
+    "свои настройки «Цвет и свет»": "custom Color and light settings",
+    "каждый файл целиком": "each file in full",
+    "ожидает": "○ waiting",
+    "улучшается": "● enhancing",
+    "фрагмент": "✓ fragment saved",
+    "не читается": "✗ unreadable",
+    "остановлено": "■ stopped, not started",
+    "отменено": "■ cancelled, no file",
+    # окно «О видео…» и «Подробнее…»
+    "Пакетов": "Packets",
+    "GOP считается по ключевым пакетам; типы I/P/B не декодируются. CFR/VFR определяется по avg_frame_rate/r_frame_rate и признаку чересстрочности.":
+        "GOP is calculated from key packets; I/P/B frame types are not decoded. CFR/VFR is determined from avg_frame_rate/r_frame_rate and the interlacing flag.",
+    "чересстрочная, top first (tt)": "interlaced, top first (tt)",
+    "чересстрочная, bottom first (bb)": "interlaced, bottom first (bb)",
+    "чересстрочная, top first (tb)": "interlaced, top first (tb)",
+    "чересстрочная, bottom first (bt)": "interlaced, bottom first (bt)",
+    "4:0:0 (без цветности)": "4:0:0 (no chroma)",
+    "CFR — постоянная частота": "CFR — constant frame rate",
+    "CFR — постоянная (чересстрочная)": "CFR — constant (interlaced)",
+    "VFR — переменная частота": "VFR — variable frame rate",
+    "Стерео": "Stereo",
+    "Моно": "Mono",
+    "Низ (20–120 Гц)": "Rumble (20–120 Hz)",
+    "Сибилянты": "Sibilance",
+    "ВЧ": "HF",
+    "Потоков": "Streams",
+    "Громкость": "Loudness",
+    "AI RVM (медленная)": "AI RVM (slow)",
+    "AI RVM ResNet50 (максимальное качество)": "AI RVM ResNet50 (maximum quality)",
+    "Б": "B",
+})
+
+TABLE.update({
+    # всплывающие подсказки звуковой вкладки
+    "Сила де-эссера: сколько снимать с резких «с» и «ш». 0 % — не трогать, 100 % — резать смело":
+        "De-esser amount: how much to remove from harsh «s» and «sh» sounds. 0% — leave alone, 100% — cut boldly",
+    "Поднимает запись так, чтобы самый громкий пик встал на −1 дБ: динамика сохраняется целиком":
+        "Raises the recording so the loudest peak reaches −1 dB: dynamics are preserved",
+    "Громкость уже после нормализации: 0 — как есть, вверх — громче (пики держит лимитер), вниз — тише":
+        "Volume after normalization: 0 — as is, up — louder (limiter controls peaks), down — quieter",
+    "В каком формате сохранить результат: WAV 24 и 16 бит, FLAC, MP3 320, M4A 256, OGG, Opus 160, AIFF 24":
+        "Output format: WAV 24 and 16-bit, FLAC, MP3 320, M4A 256, OGG, Opus 160, AIFF 24",
+    "Слушать исходный файл": "Play the source file",
+    "Слушать готовый файл (после обработки)": "Play the processed file",
+    "Остановить прослушивание": "Stop playback",
+    "Уровень сигнала при прослушивании: белая черта — пик":
+        "Signal level during playback: white line — peak",
+    "Назад на 5 секунд": "Back 5 seconds",
+    "Пауза и продолжение": "Pause and resume",
+    "Вперёд на 5 секунд": "Forward 5 seconds",
+    "Перемотка: тяните мышью по полосе": "Seek: drag along the bar",
+    "Спектр: голубая кривая — исходник, зелёная — как будет после обработки, оранжевая — готовый файл":
+        "Spectrum: blue curve — source, green — planned result, orange — finished file",
+    "Анализ файла: чем дальше полоса, тем ближе разбор":
+        "File analysis: the fuller the bar, the closer to completion",
+    "Частоты по вертикали, время по горизонтали: ярче — громче. Показывается вход или результат":
+        "Frequency vertically, time horizontally: brighter means louder. Shows input or result",
+    "Метаданные звука: контейнер, кодек, частота, каналы, биты, теги и подробный анализ файла":
+        "Audio metadata: container, codec, sample rate, channels, bits, tags and detailed analysis",
+    "Краткая информация и анализ выбранного звука":
+        "Summary and analysis of the selected audio",
+    "Готовые наборы: Речь, Подкаст, Яснее, Мягкий верх, Телерее, Телефон":
+        "Presets: Speech, Podcast, Clearer, Soft highs, Warmer, Phone",
+    "Тяните ползунки мышью (±15 дБ), двойной клик — сбросить полосу":
+        "Drag the sliders (±15 dB); double-click resets a band",
+    "Насколько смело действовать: сила шумодава, эквалайзера и приглушения вдохов":
+        "How strong the effect is: denoise, equalizer and breath reduction",
+    "Шумоподавление: уходят гул, ветер и шипение в паузах":
+        "Noise reduction: removes rumble, wind and hiss in pauses",
+    "Всё, что тише речи, плавно приглушается (вдохи, чмоки). Длина файла не меняется":
+        "Everything quieter than speech is gently attenuated (breaths, mouth clicks). File length unchanged",
+    "Моно дублируется в оба канала; стерео остаётся стерео":
+        "Mono is copied to both channels; stereo stays stereo",
+    "Де-эссер смягчает резкие «с», «з», «ц» и «ш», «щ», не трогая остальной спектр: голос остаётся живым, но свист не режет слух":
+        "De-esser softens harsh «s», «z», «ts», «sh», «sch» without touching the rest of the spectrum: the voice stays natural and the hiss no longer hurts",
+    # всплывающие подсказки главного окна
+    "Язык интерфейса / Interface language": "Interface language",
+    "Что за кодировщики есть и какие использует программа":
+        "Which codecs are available and which ones the program uses",
+    "Загрузчик видео: YouTube, Rutube, VK Video, Facebook. По умолчанию до 1080p":
+        "Video downloader: YouTube, Rutube, VK Video, Facebook. Up to 1080p by default",
+    "Как пользоваться программой": "How to use the program",
+    "Вернуть все настройки к заводским": "Reset all settings to defaults",
+    "Процессор, число потоков, объём памяти и видеокарта":
+        "CPU, thread count, memory and graphics card",
+    "Загрузка процессора прямо сейчас": "Current CPU usage",
+    "Загрузка видеокарты прямо сейчас (если доступна nvidia-smi)":
+        "Current GPU usage (if nvidia-smi is available)",
+    "График за последние ~2 минуты: оранжевый — процессор, синий — видеокарта (если доступна nvidia-smi).":
+        "Usage over the last ~2 minutes: orange — CPU, blue — GPU (if nvidia-smi is available).",
+    "Перетащите файлы или папку прямо сюда; клик по рамке — выбрать файлы в проводнике":
+        "Drag files or a folder here; click the frame to pick files in Explorer",
+    "Список файлов в очереди. Выберите файл и нажмите «Убрать из списка» или клавишу Delete":
+        "File queue. Select a file and click “Remove from list” or press Delete",
+    "Убрать выбранный файл из списка — сам файл на диске остаётся нетронутым":
+        "Remove the selected file from the list — the file on disk stays untouched",
+    "Начать обработку; пока идёт работа — красная кнопка «Остановить»":
+        "Start processing; while running, this is the red “Stop” button",
+    "Показать папку, куда легли готовые файлы":
+        "Show the folder with finished files",
+    "Общий прогресс обработки в процентах": "Overall processing progress in percent",
+    "Журнал: что сделано, что пропущено и почему":
+        "Log: what was done, what was skipped and why",
+    "Вкладка «Аудио»: своя очередь, настройки и спектр":
+        "Audio tab: its own queue, settings and spectrum",
+    "Вкладка «Видео»: своя очередь, настройки и предпросмотр":
+        "Video tab: its own queue, settings and preview",
+    "Вкладка «Улучшение»: ИИ-улучшайзер видео со шторкой до/после":
+        "Enhance tab: AI video enhancer with a before/after curtain",
+    "Автоконвертер: включён — файлы с ярлыка превращаются сразу; выключен — ярлыки убираются, а файлы открываются в обычном окне":
+        "Auto-converter: on — files sent via shortcut are converted right away; off — shortcuts are removed and files open in the normal window",
+    # подсказки видеовкладки
+    "Кадр из видео; при включённой маске — как будет залит фон. Клик по краю добавляет узел контура":
+        "Video frame; with the mask on — how the background will be filled. Clicking the edge adds an outline point",
+    "Подробные метаданные: контейнер, профиль, кадры, битрейт, GOP, HDR и все дорожки":
+        "Detailed metadata: container, profile, frames, bitrate, GOP, HDR and all tracks",
+    "Параметры исходника и план: битрейт, ожидаемый размер, как будет называться готовый файл":
+        "Source details and plan: bitrate, expected size, output file name",
+    "Целевой размер готового файла в мегабайтах (для «своего размера»)":
+        "Target output size in megabytes (for “custom size”)",
+    "AI MediaPipe: один проход сети на кадр — быстрее":
+        "AI MediaPipe: one network pass per frame — faster",
+    "AI MediaPipe: два прохода сети — кадр и зеркальный, результаты усредняются; медленнее, но реже провалы на краях":
+        "AI MediaPipe: two network passes — the frame and its mirror, results averaged; slower, but fewer edge failures",
+    "Обвести экран вручную: узлы тянутся мышью, клик по линии добавит точку, ПКМ удаляет":
+        "Draw the screen outline manually: drag points, click a line to add a point, right-click removes",
+    "Взять цвет заливки прямо с кадра": "Pick the fill color directly from the frame",
+    "Вернуть средний цвет экрана": "Return to the average screen color",
+    "Привести зелёный фон к ровному цвету; без него маски недоступны":
+        "Make the green background an even color; masks are unavailable without it",
+    "Маска считается автоматически для каждого кадра (OpenCV)":
+        "The mask is computed automatically for each frame (OpenCV)",
+    "Маска задаётся один раз и не меняется: прямоугольник по умолчанию":
+        "The mask is set once and does not change: a rectangle by default",
+    "Готовые наборы яркости, контраста, насыщенности, светов и теней":
+        "Presets for brightness, contrast, saturation, highlights and shadows",
+    "Сохранить текущие настройки изображения как свой пресет":
+        "Save current color settings as a custom preset",
+    "GPU — быстрее (NVENC), CPU — качественнее, но медленнее (x264)":
+        "GPU — faster (NVENC), CPU — higher quality but slower (x264)",
+    "Частота кадров результата: «Как в исходнике» — без изменений; 24, 25, 30, 50, 60 к/с или своё число от 1 до 240. Длительность и звук не меняются.":
+        "Output frame rate: “Same as source” — unchanged; 24, 25, 30, 50, 60 fps or a custom number from 1 to 240. Duration and audio are unchanged.",
+    "Своя частота кадров, к/с: число от 1 до 240, целое или дробное (например, 48 или 29.97).":
+        "Custom frame rate, fps: a number from 1 to 240, integer or decimal (for example 48 or 29.97).",
+    "Быстро: недостающие кадры повторяются, новых положений движения не появляется. Лишние кадры при понижении частоты отбрасываются.":
+        "Fast: missing frames are duplicated; no new motion positions are created. Extra frames are dropped when lowering the rate.",
+    "Плавно: ffmpeg дорисовывает промежуточные кадры (minterpolate). В разы медленнее; возможны артефакты на тексте, мелких деталях и перекрытиях. Применяется только при повышении частоты.":
+        "Smooth: ffmpeg synthesizes intermediate frames (minterpolate). Much slower; artifacts are possible on text, fine detail and occlusions. Applied only when raising the rate.",
+    "Формат файла при конвертации: MP4, MOV, MKV, AVI, WebM":
+        "Output file format for conversion: MP4, MOV, MKV, AVI, WebM",
+    "Уменьшить битрейт на 500 кбит/с": "Decrease bitrate by 500 kbps",
+    "Увеличить битрейт на 500 кбит/с": "Increase bitrate by 500 kbps",
+    "Открыть окно глобальной цветокоррекции: колёса, кривые, scopes и живой предпросмотр «до/после» для выбранного видео":
+        "Open the full color grading window: wheels, curves, scopes and live before/after preview for the selected video",
+    "Баланс белого: нажмите, затем кликните по серому или белому участку кадра — его цвет станет нейтральным":
+        "White balance: press, then click a gray or white area of the frame — its color becomes neutral",
+    "Убрать поправку баланса белого по точке":
+        "Remove the point white balance correction",
+    "Контейнер MP4 для монтажа: если внутри H.264, потоки копируются без перекодирования — быстро и без потери качества":
+        "MP4 container for editing: if H.264 inside, streams are copied without re-encoding — fast and lossless",
+    "Сжать под видеохостинг до 5 ГБ: H.264 + AAC, битрейт под размер":
+        "Compress for video hosting up to 5 GB: H.264 + AAC, bitrate fitted to the size",
+    "Сжать для мессенджеров под 500 МБ, разрешение само станет 720p":
+        "Compress for messengers to 500 MB; resolution automatically becomes 720p",
+    "Свой размер в мегабайтах — битрейт посчитается под него":
+        "Custom size in megabytes — bitrate is calculated for it",
+    "Перевести в другой формат: MP4, MOV, MKV, AVI, WebM":
+        "Convert to another format: MP4, MOV, MKV, AVI, WebM",
+    "Показывать маску в окне просмотра. На обработку файла и настройки маски не влияет.":
+        "Show the mask in the preview. Does not affect processing or mask settings.",
+    "Играть/пауза (Пробел). Во время воспроизведения показываю исходник с текущим цветом, без маски; на паузе — с маской.":
+        "Play/pause (Space). During playback shows the source with the current color, without the mask; when paused — with the mask.",
+    "Назад на один кадр (стрелка влево)": "Back one frame (Left arrow)",
+    "Вперёд на один кадр (стрелка вправо)": "Forward one frame (Right arrow)",
+    "Маркер 1 — начало очередного выреза (клавиша [)":
+        "Marker 1 — start of the next cut (key [)",
+    "Маркер 2 — конец очередного выреза (клавиша ])":
+        "Marker 2 — end of the current cut (key ])",
+    "Вырезать участок между маркерами (клавиша X). Можно так же добавить следующие вырезы. Исходный файл не меняется — вырезы применятся при обработке.":
+        "Cut the segment between markers (key X). More cuts can be added the same way. The source file is not changed — cuts are applied during processing.",
+    "Убрать последний вырез (Ctrl+Z)": "Remove the last cut (Ctrl+Z)",
+    "Снять маркеры (Esc)": "Clear markers (Esc)",
+    "Растушёвка: смягчает край маски, 0…30 px":
+        "Feather: softens the mask edge, 0–30 px",
+    "Граница: сдвигает маску внутрь (−) или наружу (+)":
+        "Border: shifts the mask inward (−) or outward (+)",
+    "Как искать человека на кадре: эвристика, модель фона, AI MediaPipe или RVM":
+        "How to find the person in the frame: heuristic, background model, AI MediaPipe or RVM",
+    "Формат звука: MP3, M4A (AAC), WAV, FLAC, OGG, Opus или AIFF":
+        "Audio format: MP3, M4A (AAC), WAV, FLAC, OGG, Opus or AIFF",
+    "Битрейт звука для сжатых форматов; у WAV, FLAC и AIFF не используется":
+        "Audio bitrate for compressed formats; not used for WAV, FLAC or AIFF",
+    "Частота дискретизации, Гц; для Opus — 8–48 кГц":
+        "Sample rate, Hz; for Opus — 8–48 kHz",
+    "Стерео (2 канала) или моно (1 канал)":
+        "Stereo (2 channels) or mono (1 channel)",
+    # подсказки коррекции цвета
+    "Температура: − холоднее (синее), + теплее (оранжевее).":
+        "Temperature: − cooler (bluer), + warmer (more orange).",
+    "Оттенок: − зеленее, + пурпурнее. Обычно нужны единицы, не десятки.":
+        "Tint: − greener, + more magenta. Usually needs single digits, not tens.",
+    "Насыщенность: − спокойнее цвета, + сочнее.":
+        "Saturation: − calmer colors, + richer.",
+    "Экспозиция: − темнее, + светлее. Шаг 1 ≈ 0,02 ступени.":
+        "Exposure: − darker, + brighter. Step 1 ≈ 0.02 stop.",
+    "Контрастность: − мягче, + резче разделяет свет и тени.":
+        "Contrast: − softer, + separates lights and shadows more sharply.",
+    "Подсветка: − вернуть детали в светлом, + усилить свет.":
+        "Highlights: − recover detail in bright areas, + strengthen light.",
+    "Тени: − глубже, + вытянуть детали из тёмного.":
+        "Shadows: − deeper, + pull detail out of the dark.",
+    "Белые: − приглушить самые яркие участки, + сделать их чище.":
+        "Whites: − tone down the brightest areas, + make them cleaner.",
+    "Чёрные: − глубже тёмные, + чуть приподнять чёрный уровень.":
+        "Blacks: − deepen darks, + slightly lift the black level.",
+    "Красный канал: − убрать, + добавить.": "Red channel: − remove, + add.",
+    "Зелёный канал: − убрать, + добавить.": "Green channel: − remove, + add.",
+    "Синий канал: − убрать, + добавить.": "Blue channel: − remove, + add.",
+    # сообщения
+    "Дождитесь завершения текущей обработки KeyFlows.":
+        "Wait for the current KeyFlows processing to finish.",
+    "Имя не может быть пустым.": "The name cannot be empty.",
+    "В имени нельзя использовать символы < > : \" / \\ | ? *":
+        "The name cannot contain these characters: < > : \" / \\ | ? *",
+    "Отменить загрузку и закрыть окно?":
+        "Cancel the download and close the window?",
+    "Отменить загрузку модели и закрыть окно?":
+        "Cancel the model download and close the window?",
+    "Видео уже скачано": "Video already downloaded",
+    "Это видео уже скачано": "This video has already been downloaded",
+    "\nЧто сделать? Новая загрузка без вашего выбора не начнётся.":
+        "\nWhat should we do? A new download will not start without your choice.",
+    "Открыть существующий": "Open existing",
+    "Скачать копию": "Download a copy",
+    "Переименовать…": "Rename…",
+    "Сохранить маску": "Save mask",
+    "АР": "AR",
+    "ТГ": "TG",
+    "красиво": "nice",
+    "Что сделать? Новая загрузка без вашего выбора не начнётся.":
+        "What should we do? A new download will not start without your choice.",
+    "готовлю кадр…": "preparing frame…",
+    "кадр появится после выбора видео":
+        "the frame will appear after you choose a video",
+    "запускаю воспроизведение…": "starting playback…",
+})
+
+_ENHANCE_TITLE_EN = {
+    "Температура": "Temperature", "Оттенок": "Tint",
+    "Насыщенность": "Saturation", "Экспозиция": "Exposure",
+    "Контрастность": "Contrast", "Подсветка": "Fill light",
+    "Тени": "Shadows", "Белые": "Whites", "Чёрные": "Blacks",
+    "Красный": "Red", "Зелёный": "Green", "Синий": "Blue",
+}
+for _ru, _en in _ENHANCE_TITLE_EN.items():
+    TABLE[f"{_ru}: точное значение, −100…+100"] = f"{_en}: exact value, −100…+100"
+    TABLE[f"{_ru}: −100…+100, 0 — как записано"] = f"{_en}: −100…+100, 0 — as recorded"
+
+
+def _units(text: str) -> str:
+    """Единицы измерения в готовых строках: КБ, кбит/с, к/с, Гц, дБ…"""
+    for russian, english in (
+            ("Гбит/с", "Gbps"), ("Мбит/с", "Mbps"), ("кбит/с", "kbps"),
+            ("кГц", "kHz"), ("МГц", "MHz"), ("ГГц", "GHz"), ("Гц", "Hz"),
+            ("ТБ", "TB"), ("ГБ", "GB"), ("МБ", "MB"), ("КБ", "KB"),
+            ("кан.", "ch."), ("дБ", "dB"), ("к/с", "fps")):
+        text = text.replace(russian, english)
+    text = re.sub(r"(?<=\d) бит(?=[\s),.;·:—-]|$)", " bit", text)
+    text = re.sub(r"(?<=\d) с(?=[\s)·,.;]|$)", " s", text)
+    text = re.sub(r"(?<=\d) Б(?=[\s)·,.;]|$)", " B", text)
+    text = re.sub(r"(?<=\d)к\b", "k", text)
+    return text
+
+
+PATTERNS.extend([
+    (r"^Готово: (.+)$", r"Done: \1"),
+    (r"^Файлов в очереди: (\d+)$", r"Files in queue: \1"),
+    (r"^(.+) · (\d+) потоков · (\d+) ГБ ОЗУ · (.+)$",
+     r"\1 · \2 threads · \3 GB RAM · \4"),
+    (r"^по точке · множители (.+)$", r"point-based · multipliers \1"),
+    (r"^громк\. ([+-]?[\d.,]+) дБ$", r"vol. \1 dB"),
+    (r"^экв\. (\d+) полос$", r"EQ: \1 bands"),
+])
+COMPILED = [(re.compile(ru), en) for ru, en in PATTERNS]
 
 
 def set_language(code: str) -> None:
@@ -608,17 +1074,19 @@ def translate(text: str) -> str:
     if "\n" in text:
         return "\n".join(translate(line) for line in text.split("\n"))
     if text in TABLE:
-        return TABLE[text]
+        return _units(TABLE[text])
     for pattern, replacement in COMPILED:
         match = pattern.match(text)
         if match:
             result = replacement
             for index, group in enumerate(match.groups(), start=1):
                 result = result.replace(f"\\{index}", group or "")
-            return result
-    if any(word in text for word in ("План:", "Улучшения:", "Имя файла:", "хромакей",
-                                     "динамическая маска", "статическая маска")):
+            return _units(result)
+    if any(word in text for word in ("План:", "Итог:", "Улучшения:", "Имя файла:",
+                                     "Развёртка:", "цветокоррекция", "хромакей",
+                                     "динамическая маска", "статическая маска",
+                                     "потоки скопированы", "перекодировано", "(звук)")):
         for russian, english in SUBST:
             text = text.replace(russian, english)
-        return text
-    return text
+        return _units(text)
+    return _units(text)

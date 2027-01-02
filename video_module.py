@@ -358,19 +358,19 @@ class VideoPanelMixin:
         self.video_middle = tk.Frame(board, bg=PANEL)
         self.video_middle.grid(row=0, column=1, sticky="nsew", padx=(0, 18))
         tk.Label(self.video_middle, text="Кто кодирует", bg=PANEL, fg=ACCENT,
-                 font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(0, 4))
+                 font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(0, 2))
         self.var_encoder = tk.StringVar(value=list(vcore.ENCODERS)[0])
         self.combo_encoder = ttk.Combobox(self.video_middle, textvariable=self.var_encoder,
                                           values=list(vcore.ENCODERS), state="readonly", width=28)
-        self.combo_encoder.pack(anchor="w", pady=(0, 8))
+        self.combo_encoder.pack(anchor="w", pady=(0, 4))
         Tooltip(self.combo_encoder, "GPU — быстрее (NVENC), CPU — качественнее, но медленнее (x264)")
         tk.Label(self.video_middle, text="Разрешение", bg=PANEL, fg=ACCENT,
-                 font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(0, 4))
+                 font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(0, 2))
         self.var_resolution = tk.StringVar(value="Как в исходнике")
         self.combo_resolution = ttk.Combobox(self.video_middle, textvariable=self.var_resolution,
                                              values=list(vcore.RESOLUTIONS), state="readonly",
                                              width=28)
-        self.combo_resolution.pack(anchor="w", pady=(0, 8))
+        self.combo_resolution.pack(anchor="w", pady=(0, 4))
         self.combo_resolution.bind("<<ComboboxSelected>>", lambda _e: self._update_video_plan())
         Tooltip(self.combo_resolution,
                 "Целевая высота кадра. Больше или меньше исходника — "
@@ -378,13 +378,63 @@ class VideoPanelMixin:
         self.spin_vsize.bind("<KeyRelease>", lambda _e: self._on_vsize_changed())
         self.spin_vsize.bind("<FocusOut>", lambda _e: self._finish_vsize_edit())
 
+        # Частота кадров: заголовок отдельной строкой, список — под ним.
+        tk.Label(self.video_middle, text="Частота кадров", bg=PANEL, fg=ACCENT,
+                 font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(0, 2))
+        fps_row = tk.Frame(self.video_middle, bg=PANEL)
+        fps_row.pack(anchor="w", pady=(0, 3))
+        self.var_fps = tk.StringVar(value=vcore.FPS_SOURCE)
+        self.combo_fps = ttk.Combobox(fps_row, textvariable=self.var_fps,
+                                      values=list(vcore.FPS_CHOICES), state="readonly",
+                                      width=15)
+        self.combo_fps.pack(side="left")
+        self.combo_fps.bind("<<ComboboxSelected>>", lambda _e: self._on_fps_changed())
+        Tooltip(self.combo_fps,
+                "Частота кадров результата: «Как в исходнике» — без изменений; "
+                "24, 25, 30, 50, 60 к/с или своё число от 1 до 240. "
+                "Длительность и звук не меняются.")
+        self.var_fps_custom = tk.StringVar(value="")
+        self.entry_fps_custom = tk.Entry(fps_row, textvariable=self.var_fps_custom,
+                                         width=5, bg=PANEL2, fg=TEXT,
+                                         insertbackground=TEXT, relief="flat", bd=0,
+                                         font=("Segoe UI", 9), state="disabled",
+                                         disabledbackground=PANEL2,
+                                         disabledforeground=DIM)
+        self.entry_fps_custom.bind("<KeyRelease>",
+                                   lambda _e: self._on_fps_entry_changed())
+        self.entry_fps_custom.bind("<FocusOut>",
+                                   lambda _e: self._on_fps_entry_changed())
+        Tooltip(self.entry_fps_custom,
+                "Своя частота кадров, к/с: число от 1 до 240, целое или дробное "
+                "(например, 48 или 29.97).")
+        fps_method_row = tk.Frame(self.video_middle, bg=PANEL)
+        fps_method_row.pack(anchor="w", pady=(0, 4))
+        self.var_fps_method = tk.StringVar(value=vcore.FPS_METHOD_DEFAULT)
+        self.radio_fps_dup = ttk.Radiobutton(
+            fps_method_row, text="Повторы кадров", value=vcore.FPS_METHOD_DUP,
+            variable=self.var_fps_method, command=self._on_fps_changed)
+        self.radio_fps_dup.pack(side="left")
+        self.radio_fps_interp = ttk.Radiobutton(
+            fps_method_row, text="Интерполяция движения",
+            value=vcore.FPS_METHOD_INTERP, variable=self.var_fps_method,
+            command=self._on_fps_changed)
+        self.radio_fps_interp.pack(side="left", padx=(4, 0))
+        self.radio_fps_methods = (self.radio_fps_dup, self.radio_fps_interp)
+        Tooltip(self.radio_fps_dup,
+                "Быстро: недостающие кадры повторяются, новых положений движения "
+                "не появляется. Лишние кадры при понижении частоты отбрасываются.")
+        Tooltip(self.radio_fps_interp,
+                "Плавно: ffmpeg дорисовывает промежуточные кадры (minterpolate). "
+                "В разы медленнее; возможны артефакты на тексте, мелких деталях "
+                "и перекрытиях. Применяется только при повышении частоты.")
+
         tk.Label(self.video_middle, text="Развёртка", bg=PANEL, fg=ACCENT,
-                 font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(0, 4))
+                 font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(0, 2))
         self.var_vscan = tk.StringVar(value=vcore.SCANS[0])
         self.combo_scan = ttk.Combobox(self.video_middle, textvariable=self.var_vscan,
                                        values=list(vcore.SCANS), state="readonly",
                                        width=28)
-        self.combo_scan.pack(anchor="w", pady=(0, 8))
+        self.combo_scan.pack(anchor="w", pady=(0, 4))
         self.combo_scan.bind("<<ComboboxSelected>>",
                              lambda _e: (self._update_video_plan(),
                                          self._refresh_preview_soon()))
@@ -394,18 +444,18 @@ class VideoPanelMixin:
                 "потоков развёртка остаётся как в источнике")
 
         tk.Label(self.video_middle, text="Формат результата", bg=PANEL, fg=ACCENT,
-                 font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(0, 4))
+                 font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(0, 2))
         self.var_vformat = tk.StringVar(value="MP4")
         self.combo_vformat = ttk.Combobox(self.video_middle, textvariable=self.var_vformat,
                                           values=list(vcore.CONTAINERS), state="disabled",
                                           width=10)
-        self.combo_vformat.pack(anchor="w", pady=(0, 8))
+        self.combo_vformat.pack(anchor="w", pady=(0, 4))
         Tooltip(self.combo_vformat, "Формат файла при конвертации: MP4, MOV, MKV, AVI, WebM")
 
         tk.Label(self.video_middle, text="Битрейт, кбит/с", bg=PANEL, fg=ACCENT,
-                 font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(0, 4))
+                 font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(0, 2))
         bitrate_row = tk.Frame(self.video_middle, bg=PANEL)
-        bitrate_row.pack(anchor="w", pady=(0, 8))
+        bitrate_row.pack(anchor="w", pady=(0, 4))
         self.var_vbitrate = tk.StringVar(value="Авто (исходник)")
         self.entry_vbitrate = tk.Entry(bitrate_row, textvariable=self.var_vbitrate, width=15,
                                        bg=PANEL2, fg=TEXT, insertbackground=TEXT, relief="flat",
@@ -457,7 +507,7 @@ class VideoPanelMixin:
         pairs = list(zip(vcore.ENHANCE_PARAMS, vcore.ENHANCE_NAMES))
         # цвет каналов — прямо под битрейтом
         tk.Label(self.video_middle, text="Цвет каналов", bg=PANEL, fg=ACCENT,
-                 font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(6, 4))
+                 font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(2, 1))
         self.slider_labels: dict[str, tk.Label] = {}
         self.slider_widgets: dict[str, tk.Scale] = {}
         self.slider_spins: dict[str, tk.Spinbox] = {}
@@ -491,7 +541,7 @@ class VideoPanelMixin:
 
         # параметры маски — работают, только когда включена одна из масок
         tk.Label(self.video_middle, text="Маска", bg=PANEL, fg=ACCENT,
-                 font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(8, 4))
+                 font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(4, 1))
         self.mask_labels: dict[str, tk.Label] = {}
         self.mask_sliders: dict[str, tk.Scale] = {}
         for key, title, signed in (("feather", "Растушёвка", False),

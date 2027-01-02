@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""Окно «Скачать видео»: YouTube, Rutube, VK Video, Facebook — по умолчанию 1080p."""
+"""Окно «Скачать видео»: YouTube, Rutube, VK Video, Facebook, X, Reddit,
+TikTok, Instagram — по умолчанию 1080p."""
 from __future__ import annotations
 
 import os
@@ -48,26 +49,27 @@ class DuplicateDialog(tk.Toplevel):
     def __init__(self, owner: tk.Misc, existing: Path) -> None:
         super().__init__(owner)
         self.choice = "cancel"
-        self.title("Видео уже скачано")
+        self.title(i18n.translate("Видео уже скачано"))
         self.configure(bg=PANEL)
         self.transient(owner)
         self.resizable(False, False)
         geometry_owner = getattr(owner, "app", None)
         if geometry_owner is not None:
             geometry_owner._place_centered(self, 640, 300)
-        tk.Label(self, text="Это видео уже скачано", bg=PANEL, fg=ACCENT,
+        tk.Label(self, text=i18n.translate("Это видео уже скачано"), bg=PANEL, fg=ACCENT,
                  font=("Segoe UI", 13, "bold"), anchor="w").pack(fill="x", padx=22, pady=(18, 5))
         tk.Label(self, text=existing.name, bg=PANEL, fg=TEXT, font=("Segoe UI", 10),
                  anchor="w", justify="left", wraplength=590).pack(fill="x", padx=22)
-        tk.Label(self, text="\nЧто сделать? Новая загрузка без вашего выбора не начнётся.",
+        tk.Label(self, text=i18n.translate(
+                     "\nЧто сделать? Новая загрузка без вашего выбора не начнётся."),
                  bg=PANEL, fg=MUTED, font=("Segoe UI", 9), anchor="w",
                  justify="left").pack(fill="x", padx=22)
         row = tk.Frame(self, bg=PANEL)
         row.pack(fill="x", padx=22, pady=(16, 18))
-        specs = (("Открыть существующий", "open", ACCENT, "#17191d"),
-                 ("Скачать копию", "copy", PANEL2, TEXT),
-                 ("Переименовать…", "rename", PANEL2, TEXT),
-                 ("Отмена", "cancel", PANEL2, MUTED))
+        specs = ((i18n.translate("Открыть существующий"), "open", ACCENT, "#17191d"),
+                 (i18n.translate("Скачать копию"), "copy", PANEL2, TEXT),
+                 (i18n.translate("Переименовать…"), "rename", PANEL2, TEXT),
+                 (i18n.translate("Отмена"), "cancel", PANEL2, MUTED))
         for text, action, bg, fg in specs:
             tk.Button(row, text=text, command=lambda a=action: self._pick(a), bg=bg, fg=fg,
                       activebackground=ACCENT_HOVER if action == "open" else BORDER,
@@ -150,7 +152,7 @@ class DownloaderWindow(tk.Toplevel):
         tk.Label(self.body,
                  text="Например: https://www.youtube.com/watch?v=…  ·  https://rutube.ru/video/…  ·  "
                       "https://vk.com/video…  ·  https://www.facebook.com/…/videos/…  ·  https://x.com/…/status/…  ·  "
-                      "https://www.reddit.com/…",
+                      "https://www.reddit.com/…  ·  https://www.instagram.com/reel/…",
                  bg=PANEL, fg=MUTED, font=("Segoe UI", 8), anchor="w", justify="left",
                  wraplength=1030).pack(fill="x", pady=(0, 12))
 
@@ -193,7 +195,7 @@ class DownloaderWindow(tk.Toplevel):
 
         browser_row = tk.Frame(self.body, bg=PANEL)
         browser_row.pack(fill="x", pady=(0, 5))
-        tk.Label(browser_row, text="Войти через браузер, где вы уже вошли в YouTube:",
+        tk.Label(browser_row, text="Войти через браузер, где вы уже вошли в нужный сайт:",
                  bg=PANEL, fg=TEXT, font=("Segoe UI", 9)).pack(side="left")
         self.combo_browser = ttk.Combobox(
             browser_row, textvariable=self.browser_var, state="readonly",
@@ -202,7 +204,8 @@ class DownloaderWindow(tk.Toplevel):
         self.lbl_browser_hint = tk.Label(
             self.body,
             text="Cookies читаются локально при нажатии «Скачать» и передаются только сайту этого видео; "
-                 "войдите в YouTube в выбранном браузере. Профиль yt-dlp выбирает автоматически.",
+                 "войдите на нужный сайт (YouTube, Instagram и др.) в выбранном браузере. "
+                 "Профиль yt-dlp выбирает автоматически.",
             bg=PANEL, fg=MUTED, font=("Segoe UI", 8), anchor="w", justify="left",
             wraplength=1030)
         self.lbl_browser_hint.pack(fill="x", pady=(0, 12))
@@ -300,8 +303,11 @@ class DownloaderWindow(tk.Toplevel):
                          padx=22, pady=9, cursor="hand2", highlightthickness=0, takefocus=0)
 
     def settings(self) -> dict:
-        return {"quality": self.quality_var.get(), "destination": self.dest_var.get(),
-                "cookies": self.cookie_var.get(), "cookies_browser": self.browser_var.get()}
+        canon = getattr(self.app, "_canon", lambda value: value)
+        return {"quality": canon(self.quality_var.get()),
+                "destination": self.dest_var.get(),
+                "cookies": self.cookie_var.get(),
+                "cookies_browser": canon(self.browser_var.get())}
 
     def _remember(self) -> None:
         try:
@@ -320,10 +326,10 @@ class DownloaderWindow(tk.Toplevel):
     def reset_defaults(self) -> None:
         if self._busy():
             return
-        self.quality_var.set(dc.QUALITIES[0][0])
+        self.quality_var.set(i18n.translate(dc.QUALITIES[0][0]))
         self.dest_var.set(str(dc.default_download_dir()))
         self.cookie_var.set("")
-        self.browser_var.set(dc.BROWSER_NONE)
+        self.browser_var.set(i18n.translate(dc.BROWSER_NONE))
 
     def _busy(self) -> bool:
         return self.worker is not None and self.worker.is_alive()
@@ -424,7 +430,8 @@ class DownloaderWindow(tk.Toplevel):
         """Выбор браузера заменяет отдельный cookies.txt, чтобы не смешивать входы."""
         if self._busy():
             return
-        if self.browser_var.get() != dc.BROWSER_NONE:
+        canon = getattr(self.app, "_canon", lambda value: value)
+        if canon(self.browser_var.get()) != dc.BROWSER_NONE:
             self.cookie_var.set("")
         self._persist_settings()
 
@@ -442,7 +449,8 @@ class DownloaderWindow(tk.Toplevel):
             return
         dest = Path(dest_text).expanduser()
         cookie = self.cookie_var.get().strip() or None
-        browser_label = self.browser_var.get().strip() or dc.BROWSER_NONE
+        canon = getattr(self.app, "_canon", lambda value: value)
+        browser_label = canon(self.browser_var.get().strip()) or dc.BROWSER_NONE
         browser = dc.browser_cookie_id(browser_label)
         if browser_label != dc.BROWSER_NONE and browser is None:
             self._set_state("Неизвестный браузер. Выберите установленный браузер или «Не использовать».", "#ff8a80")

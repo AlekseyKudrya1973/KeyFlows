@@ -61,7 +61,7 @@ class AudioInfoWindow:
             status = "—"
         self.lbl_status = tk.Label(
             self.body, bg=PANEL, fg=MUTED, anchor="w", font=("Segoe UI", 9),
-            text=status,
+            text=i18n.translate(status),
         )
         self.lbl_status.pack(fill="x", pady=(0, 10))
 
@@ -97,7 +97,10 @@ class AudioInfoWindow:
 
     def _kv(self, label: str, value) -> None:
         self.details_text.insert("end", f"{i18n.translate(label)}: ", "k")
-        self.details_text.insert("end", f"{value}\n", "v")
+        text = str(value)
+        if "\\" not in text and "://" not in text:
+            text = i18n.translate(text)
+        self.details_text.insert("end", text + "\n", "v")
 
     def _note(self, text: str) -> None:
         self.details_text.insert("end", "\n" + text + "\n", "note")
@@ -186,3 +189,24 @@ class AudioInfoWindow:
         else:
             self._note(i18n.translate("Анализ ещё не готов."))
         self.details_text.configure(state="disabled")
+
+    def retranslate(self) -> None:
+        """Перестроить тексты окна после смены языка."""
+        self.win.title(i18n.translate("Подробнее — KeyFlows"))
+        info = self.details
+        fmt = info["format"]
+        stream = info["audio"][0] if info["audio"] else {}
+        container = fmt.get("format_long_name") or fmt.get("format_name") or "—"
+        self.lbl_summary.configure(text=(
+            f"{self.path.name} · {fmt_size(self.path.stat().st_size)} · "
+            f"{fmt_duration(fmt.get('duration'))} · {container}"))
+        if stream:
+            status = (
+                f"{stream.get('codec_name') or '—'} · "
+                f"{stream.get('sample_rate') or '—'} Гц · "
+                f"{stream.get('channels') or '—'} кан. · "
+                f"{fmt_bitrate(float(stream.get('bit_rate') or 0) / 1000)}")
+        else:
+            status = "—"
+        self.lbl_status.configure(text=i18n.translate(status))
+        self._render_details()

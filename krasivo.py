@@ -60,7 +60,7 @@ from audio_details_ui import AudioInfoWindow   # noqa: E402
 
 # Название программы. Кнопка главного действия осталась «Сделай красиво».
 # Версию пишем тремя числами: 3.16.1, 3.17.0 и так далее
-VERSION = "3.35.9"
+VERSION = "3.35.13"
 TITLE = "KeyFlows"
 MUTEX_NAME = "Global\\SdelayKrasivo_SingleInstance_1"
 MASK_MODE_TITLES = {
@@ -649,7 +649,7 @@ class App(AudioPanelMixin, VideoPanelMixin):
             self._sys_job = None
         summary = getattr(self, "_sys_summary", None)
         if summary:
-            self.sys_label.configure(text=summary)
+            self.sys_label.configure(text=i18n.translate(summary))
         cpu = self.load.cpu() if getattr(self, "load", None) else 0.0
         gpu = self._gpu_load
         self.cpu_load_label.configure(text=f"{'CPU' if self.lang == 'en' else 'ЦП'} {cpu:.0f}%")
@@ -1391,9 +1391,17 @@ class App(AudioPanelMixin, VideoPanelMixin):
     def _translate(self, widget, table: dict) -> None:
         if self.lang == "en":
             table = {**i18n.TABLE, **table}
+        try:
+            if isinstance(widget, (tk.Tk, tk.Toplevel)):
+                title = widget.title()
+                if title in table:
+                    widget.title(table[title])
+        except tk.TclError:
+            pass
         for child in widget.winfo_children():
             try:
-                if isinstance(child, (tk.Label, tk.Button, ttk.Label, ttk.Radiobutton)):
+                if isinstance(child, (tk.Label, tk.Button, tk.Radiobutton,
+                                      ttk.Label, ttk.Radiobutton)):
                     text = child.cget("text")
                     if text in table:
                         child.configure(text=table[text])
@@ -1401,20 +1409,28 @@ class App(AudioPanelMixin, VideoPanelMixin):
                         head, tail = text.split(":", 1)
                         if head in table:
                             child.configure(text=f"{table[head]}:{tail}")
-                if isinstance(child, ttk.Combobox) and child in (
-                        getattr(self, "combo_encoder", None),
-                        getattr(self, "combo_resolution", None),
-                        getattr(self, "combo_vformat", None),
-                        getattr(self, "combo_venhance", None),
-                        getattr(self, "combo_audio_format", None),
-                        getattr(self, "combo_audio_bitrate", None),
-                        getattr(self, "combo_audio_rate", None),
-                        getattr(self, "combo_audio_channels", None)):
+                if isinstance(child, ttk.Combobox):
                     values = [table.get(v, v) for v in child.cget("values")]
                     child.configure(values=values)
                     current = child.get()
                     if current in table:
                         child.set(table[current])
+                elif isinstance(child, (tk.Entry, tk.Spinbox)):
+                    current = child.get()
+                    if current in table:
+                        variable = str(child.cget("textvariable") or "")
+                        if variable:
+                            # setvar обновляет и выключенное поле: delete/insert
+                            # на disabled-виджете Tk не применяет.
+                            child.setvar(variable, table[current])
+                        else:
+                            state = str(child.cget("state"))
+                            if state == "disabled":
+                                child.configure(state="normal")
+                            child.delete(0, "end")
+                            child.insert(0, table[current])
+                            if state == "disabled":
+                                child.configure(state="disabled")
             except tk.TclError:
                 pass
             self._translate(child, table)
@@ -1426,16 +1442,44 @@ class App(AudioPanelMixin, VideoPanelMixin):
         table = EN if english else EN_BACK
         self._translate(self.root, table)
         self._retranslate_fixed()
-        for name in ("help_win", "downloader_win"):
-            dialog = getattr(self, name, None)
-            if dialog is not None and dialog.winfo_exists():
-                dialog.retranslate()
+        for dialog in self.root.winfo_children():
+            if isinstance(dialog, tk.Toplevel):
+                method = getattr(dialog, "retranslate", None)
+                if callable(method):
+                    try:
+                        method()
+                    except tk.TclError:
+                        pass
+        for name in ("video_info_win", "audio_info_win"):
+            wrapper = getattr(self, name, None)
+            method = getattr(wrapper, "retranslate", None)
+            if callable(method):
+                try:
+                    method()
+                except tk.TclError:
+                    pass
+        self._retranslate_tree_statuses()
         self._update_mask_mode_ui()
         self._update_video_plan()
+        if getattr(self, "mode", "") == "audio" and hasattr(self, "_redraw_analysis"):
+            self._redraw_analysis()
+        if hasattr(self, "_draw_preview"):
+            self._draw_preview()
         if hasattr(self, "enhance_page"):
             self.enhance_page.retranslate()
         if hasattr(self, "btn_go") and not self.busy:
             self.btn_go.configure(text=i18n.translate("Сделай красиво"))
+
+    def _retranslate_tree_statuses(self) -> None:
+        """Статусы очереди хранятся по-русски, а показываются на языке окна."""
+        if not hasattr(self, "tree"):
+            return
+        for path, row in getattr(self, "_rows", {}).items():
+            try:
+                if self.tree.exists(str(path)):
+                    self.tree.set(str(path), "status", i18n.translate(row[2]))
+            except tk.TclError:
+                pass
 
     def _retranslate_fixed(self) -> None:
         """Заголовки таблицы, холст, sysinfo и индикатор работы переводятся отдельно."""
@@ -1472,7 +1516,21 @@ class App(AudioPanelMixin, VideoPanelMixin):
         if modal:
             win.grab_set()
         body, footer = self._dialog_shell(win, title, on_close)
+        self._translate_later(win)
         return win, body, footer
+
+    def _translate_later(self, win: tk.Misc) -> None:
+        """Перевести уже построенное окно, открытое сразу на английском."""
+        def apply() -> None:
+            try:
+                if win.winfo_exists():
+                    self._translate(win, EN if self.lang == "en" else EN_BACK)
+            except tk.TclError:
+                pass
+        try:
+            win.after_idle(apply)
+        except tk.TclError:
+            pass
 
     def _dialog_shell(self, win: tk.Toplevel, title: str, on_close=None):
         """Заголовок, рамка и низ с кнопкой «Закрыть» внутри готового окна."""
@@ -1494,6 +1552,7 @@ class App(AudioPanelMixin, VideoPanelMixin):
         close_holder.master.pack(side="right")
         win.bind("<Escape>", lambda _e: close())
         win.protocol("WM_DELETE_WINDOW", close)
+        self._translate_later(win)
         return body, footer
 
     def _show_codecs(self) -> None:
@@ -1768,6 +1827,7 @@ class App(AudioPanelMixin, VideoPanelMixin):
             self.tree.delete(*self.tree.get_children())
             for path in self.files_by_mode.get(mode, []):
                 meta = self._rows.get(path) or (path.name, "", "готов")
+                meta = (meta[0], meta[1], i18n.translate(meta[2]))
                 try:
                     self.tree.insert("", "end", iid=str(path), values=meta)
                 except tk.TclError:
@@ -1832,10 +1892,11 @@ class App(AudioPanelMixin, VideoPanelMixin):
                     self._start_analysis(chosen)
         if not getattr(self, "busy", False):
             if self.files:
-                self.status.configure(text=f"Файлов в очереди: {len(self.files)}")
+                self.status.configure(
+                    text=i18n.translate(f"Файлов в очереди: {len(self.files)}"))
             else:
                 self.status.configure(
-                    text="Список пуст — перетащите файл или нажмите на рамку")
+                    text=i18n.translate("Список пуст — перетащите файл или нажмите на рамку"))
 
     def _sync_handoff_controls(self) -> None:
         """Кнопка «В Улучшение» видна только на вкладке видео и по выбору."""
@@ -1961,7 +2022,7 @@ class App(AudioPanelMixin, VideoPanelMixin):
             self.combo_scan.configure(
                 state="readonly" if preset not in ("mp4", "audio") else "disabled")
         if preset not in ("custom", "convert"):
-            self.var_vbitrate.set("Авто (исходник)")
+            self.var_vbitrate.set(i18n.translate("Авто (исходник)"))
         if getattr(self, "audio_box", None) is not None:
             if preset == "audio" and getattr(self, "ready", False):
                 if not self.audio_box.winfo_ismapped():
@@ -2006,7 +2067,7 @@ class App(AudioPanelMixin, VideoPanelMixin):
         return int(info.get("bitrate") or 0)
 
     def _manual_bitrate(self) -> int | None:
-        return vcore.manual_bitrate(self.var_vbitrate.get())
+        return vcore.manual_bitrate(self._canon(self.var_vbitrate.get()))
 
     def _video_target_size(self, preset: str | None = None) -> float:
         """Цель по размеру для выбранного режима; 0 — размера нет."""
@@ -2031,12 +2092,12 @@ class App(AudioPanelMixin, VideoPanelMixin):
         manual_capable = preset in ("custom", "convert")
         manual = self._manual_bitrate() if manual_capable else None
         if not manual_capable and self._manual_bitrate() is not None:
-            self.var_vbitrate.set("Авто (исходник)")
+            self.var_vbitrate.set(i18n.translate("Авто (исходник)"))
         if manual:
             raw_size = str(self.var_vsize.get()).strip().replace(",", ".")
             if raw_size.replace(".", "", 1).isdigit() and float(raw_size) > 0:
                 self._vsize_last = raw_size
-            self.var_vsize_view.set("Авто")
+            self.var_vsize_view.set(i18n.translate("Авто"))
             size_state = "disabled"
         elif preset == "custom":
             self.var_vsize_view.set(str(self.var_vsize.get()).strip())
@@ -2045,7 +2106,7 @@ class App(AudioPanelMixin, VideoPanelMixin):
             self.var_vsize_view.set(f"{vcore.TARGETS_MB[preset]:g}")
             size_state = "disabled"
         else:
-            self.var_vsize_view.set("Авто")
+            self.var_vsize_view.set(i18n.translate("Авто"))
             size_state = "disabled"
         self.spin_vsize.configure(state=size_state)
         widget_state = "normal" if ready and manual_capable else "disabled"
@@ -2060,9 +2121,28 @@ class App(AudioPanelMixin, VideoPanelMixin):
         else:
             preferred = self._vpasses_last if self._vpasses_last in ("1", "2") else "1"
             self.var_vpasses.set(preferred)
+        # Частота кадров и способ работают, когда файл выбран и это не «звук».
+        fps_ready = ready and preset != "audio"
+        fps_label = self._canon(self.var_fps.get())
+        if getattr(self, "combo_fps", None) is not None:
+            self.combo_fps.configure(state="readonly" if fps_ready else "disabled")
+        custom_fps = fps_label == vcore.FPS_CUSTOM
+        entry = getattr(self, "entry_fps_custom", None)
+        if entry is not None:
+            if fps_ready and custom_fps:
+                if not entry.winfo_manager():
+                    entry.pack(side="left", padx=(4, 0), ipady=2)
+                entry.configure(state="normal")
+            else:
+                if entry.winfo_manager():
+                    entry.pack_forget()
+                entry.configure(state="disabled")
+        method_ready = fps_ready and fps_label not in ("", vcore.FPS_SOURCE)
+        for radio in getattr(self, "radio_fps_methods", ()):
+            radio.configure(state="normal" if method_ready else "disabled")
 
     def _on_vsize_changed(self) -> None:
-        raw = str(self.var_vsize_view.get()).strip().replace(",", ".")
+        raw = self._canon(str(self.var_vsize_view.get())).strip().replace(",", ".")
         if raw.replace(".", "", 1).isdigit():
             try:
                 value = float(raw)
@@ -2082,7 +2162,7 @@ class App(AudioPanelMixin, VideoPanelMixin):
 
     def _finish_vbitrate_edit(self) -> None:
         if self.var_vpreset.get() in ("custom", "convert") and self._manual_bitrate() is None:
-            self.var_vbitrate.set("Авто (исходник)")
+            self.var_vbitrate.set(i18n.translate("Авто (исходник)"))
         self._update_video_plan()
 
     def _on_vpasses_changed(self) -> None:
@@ -2090,6 +2170,12 @@ class App(AudioPanelMixin, VideoPanelMixin):
         if value in ("1", "2"):
             self._vpasses_last = value
         self._update_video_plan()
+
+    def _on_fps_changed(self) -> None:
+        self._update_video_plan()
+
+    def _on_fps_entry_changed(self) -> None:
+        self._update_video_plan(sync_controls=False)
 
     def _step_bitrate(self, direction: str) -> None:
         """Счётчик битрейта: сначала «Авто (исходник)», первое нажатие — битрейт файла."""
@@ -2101,7 +2187,7 @@ class App(AudioPanelMixin, VideoPanelMixin):
         else:
             value = int(float(text)) + (500 if direction == "up" else -500)
             if value < 350:
-                self.var_vbitrate.set("Авто (исходник)")
+                self.var_vbitrate.set(i18n.translate("Авто (исходник)"))
             else:
                 self.var_vbitrate.set(str(min(45000, value)))
         self._update_video_plan()
@@ -2154,15 +2240,15 @@ class App(AudioPanelMixin, VideoPanelMixin):
         value = int(self.slider_widgets[key].get())
         title = vcore.ENHANCE_NAMES[vcore.ENHANCE_PARAMS.index(key)]
         self.slider_labels[key].configure(
-            text=f"{title}:",
+            text=f"{i18n.translate(title)}:",
             fg=TEXT if value else MUTED)
         if key in getattr(self, "slider_vars", {}):
             self.slider_vars[key].set(str(value))
         if refresh:
             current = {k: int(slider.get()) for k, slider in self.slider_widgets.items()}
-            name = self.var_venhance.get()
+            name = self._canon(self.var_venhance.get())
             if name != "Свои настройки" and self.presets.get(name) != current:
-                self.var_venhance.set("Свои настройки")
+                self.var_venhance.set(i18n.translate("Свои настройки"))
             self._update_video_plan()
 
     def _on_spin(self, key: str) -> None:
@@ -2373,7 +2459,7 @@ class App(AudioPanelMixin, VideoPanelMixin):
 
     def _video_opts(self) -> dict:
         preset = self.var_vpreset.get()
-        raw = str(self.var_vbitrate.get()).strip().replace(",", ".")
+        raw = self._canon(str(self.var_vbitrate.get())).strip().replace(",", ".")
         bitrate = vcore.manual_bitrate(raw) if preset in ("custom", "convert") else None
         target = None
         if not bitrate and preset == "custom":
@@ -2383,7 +2469,10 @@ class App(AudioPanelMixin, VideoPanelMixin):
         return {"preset": preset, "target_mb": target,
                 "encoder": self._canon(self.var_encoder.get()),
                 "resolution": self._canon(self.var_resolution.get()),
-                "scan": self.var_vscan.get(),
+                "scan": self._canon(self.var_vscan.get()),
+                "fps": self._canon(self.var_fps.get()),
+                "fps_custom": str(self.var_fps_custom.get()).strip(),
+                "fps_method": self.var_fps_method.get(),
                 "format": self.var_vformat.get(),
                 "bitrate_kbps": bitrate,
                 "passes": passes,
@@ -2405,7 +2494,7 @@ class App(AudioPanelMixin, VideoPanelMixin):
                 "audio_format": self.var_audio_format.get(),
                 "audio_bitrate": self.var_audio_bitrate.get(),
                 "audio_rate": self.var_audio_rate.get(),
-                "audio_channels": self.var_audio_channels.get(),
+                "audio_channels": self._canon(self.var_audio_channels.get()),
                 "cuts": list(self._cuts.get(self._current_video_file()) or [])}
 
     def _current_video_file(self) -> Path | None:
@@ -2420,6 +2509,12 @@ class App(AudioPanelMixin, VideoPanelMixin):
     def _video_copy_possible(self, info: dict, options: dict, preset: str) -> bool:
         """Скопирует ли обработка потоки (как в vcore.process) без перекодирования."""
         params = options["enhance_params"]
+        try:
+            target_fps = vcore.parse_fps(options.get("fps"), options.get("fps_custom"))
+        except ValueError:
+            return False
+        if vcore.fps_changed(info.get("fps") or 0, target_fps):
+            return False
         if (options.get("cuts") or options.get("cut")
                 or options["chroma"]
                 or cgrade.has_grading(params, getattr(self, "_wb_gains", None),
@@ -2476,6 +2571,13 @@ class App(AudioPanelMixin, VideoPanelMixin):
             width, out_height = vcore._dims(info, height)
             fps = float(info.get("fps") or 0.0)
             fps_text = f"{fps:.2f}".rstrip("0").rstrip(".") or "—"
+            try:
+                target_fps = vcore.parse_fps(options.get("fps"), options.get("fps_custom"))
+            except ValueError:
+                target_fps = None
+            if (target_fps is not None
+                    and vcore.fps_changed(info.get("fps") or 0, target_fps)):
+                fps_text = f"{fps_text} → {vcore.fps_text(target_fps)}"
             has_audio = bool(info.get("acodec"))
             if container == "webm":
                 video_codec = "VP9"
@@ -2636,7 +2738,7 @@ class App(AudioPanelMixin, VideoPanelMixin):
         active = (self.video_steps_frame if getattr(self, "mode", None) == "video"
                   else self.steps_frame)
         for name in names:
-            label = tk.Label(active, text="· " + name, bg=PANEL, fg=DIM,
+            label = tk.Label(active, text="· " + i18n.translate(name), bg=PANEL, fg=DIM,
                              font=("Segoe UI", 9))
             label.pack(side="left", padx=(0, 18))
             self.step_labels[name] = label
@@ -3772,14 +3874,16 @@ class App(AudioPanelMixin, VideoPanelMixin):
             if image is not None:
                 self._paint_preview_image(image)
             else:
-                c.create_text(w / 2, h / 2, text="запускаю воспроизведение…",
+                c.create_text(w / 2, h / 2,
+                              text=i18n.translate("запускаю воспроизведение…"),
                               fill=MUTED, font=("Segoe UI", 9))
             return
         path = getattr(self, "_preview_path", None)
         if not path or not Path(path).exists():
-            placeholder = ("готовлю кадр…"
-                           if getattr(self, "_preview_src", None) is not None
-                           else "кадр появится после выбора видео")
+            placeholder = i18n.translate(
+                "готовлю кадр…"
+                if getattr(self, "_preview_src", None) is not None
+                else "кадр появится после выбора видео")
             c.create_text(w / 2, h / 2, text=placeholder,
                           fill=MUTED, font=("Segoe UI", 9))
             return
@@ -3928,10 +4032,10 @@ class App(AudioPanelMixin, VideoPanelMixin):
         self.var_peaknorm.set(True)
         self.slider_volume.set(0)
         self._on_volume()
-        self.var_eqpreset.set("Плоско")
+        self.var_eqpreset.set(i18n.translate("Плоско"))
         self._set_eq([0.0] * len(core.EQ_BANDS))
         self.var_strength.set("Средне")
-        self.var_format.set(list(FORMATS)[0])
+        self.var_format.set(i18n.translate(list(FORMATS)[0]))
         for var in (self.var_denoise, self.var_deess, self.var_parasites,
                     self.var_stereo):
             var.set(True)
@@ -3943,13 +4047,16 @@ class App(AudioPanelMixin, VideoPanelMixin):
         self._vpasses_last = "1"
         self.var_vpasses.set("1")
         self.var_encoder.set(i18n.translate(list(vcore.ENCODERS)[0]))
-        self.var_vscan.set(vcore.SCANS[0])
+        self.var_vscan.set(i18n.translate(vcore.SCANS[0]))
+        self.var_fps.set(vcore.FPS_SOURCE)
+        self.var_fps_custom.set("")
+        self.var_fps_method.set(vcore.FPS_METHOD_DEFAULT)
         self.var_vformat.set("MP4")
-        self.var_vbitrate.set("Авто (исходник)")
+        self.var_vbitrate.set(i18n.translate("Авто (исходник)"))
         self.var_audio_format.set(vcore.AUDIO_DEFAULT_FORMAT)
         self.var_audio_bitrate.set(vcore.AUDIO_DEFAULT_BITRATE)
         self.var_audio_rate.set(vcore.AUDIO_DEFAULT_RATE)
-        self.var_audio_channels.set(vcore.AUDIO_DEFAULT_CHANNELS)
+        self.var_audio_channels.set(i18n.translate(vcore.AUDIO_DEFAULT_CHANNELS))
         self._audio_bitrate_backup = vcore.AUDIO_DEFAULT_BITRATE
         for key, slider in self.slider_widgets.items():
             slider.set(0)
@@ -4013,7 +4120,7 @@ class App(AudioPanelMixin, VideoPanelMixin):
         self._mask_edit = True
         self._mask_points = list(self.mask_polygon or [])
         if len(self._mask_points) < 3:
-            self.hint_mask.configure(text="ищу экран…")
+            self.hint_mask.configure(text=i18n.translate("ищу экран…"))
             self.root.update_idletasks()
             try:
                 found = vcore.screen_contour(src, filters=self._preview_filters())
@@ -4022,8 +4129,9 @@ class App(AudioPanelMixin, VideoPanelMixin):
             if found:
                 self._mask_points = found
         self._mask_drag_index = None
-        self.btn_mask.configure(text="Сохранить маску")
-        self.hint_mask.configure(text="Кликайте по краю экрана, ПКМ — убрать точку")
+        self.btn_mask.configure(text=i18n.translate("Сохранить маску"))
+        self.hint_mask.configure(text=i18n.translate(
+            "Кликайте по краю экрана, ПКМ — убрать точку"))
         if self._mask_points:
             self._fast_mask_refresh()
         else:
@@ -4240,19 +4348,22 @@ class App(AudioPanelMixin, VideoPanelMixin):
         state = getattr(self, "lbl_wb_state", None)
         if state is not None:
             if picking:
-                state.configure(text="Кликните по серому или белому участку кадра",
+                state.configure(text=i18n.translate("Кликните по серому или белому участку кадра"),
                                 fg=ACCENT_HOVER)
             elif active:
                 g = self._wb_gains or (1.0, 1.0, 1.0)
-                state.configure(text=f"по точке · множители {g[0]:.2f} / {g[1]:.2f} / {g[2]:.2f}",
+                state.configure(text=i18n.translate(
+                                    f"по точке · множители {g[0]:.2f} / {g[1]:.2f} / {g[2]:.2f}"),
                                 fg=GREEN)
             else:
-                state.configure(text="нейтрально · можно выбрать точку", fg=MUTED)
+                state.configure(text=i18n.translate("нейтрально · можно выбрать точку"),
+                                fg=MUTED)
 
     def _toggle_wb_pick(self) -> None:
         """Пипетка баланса белого: следующий клик по кадру берёт нейтраль."""
         if not getattr(self, "_preview_path", None) and not getattr(self, "_preview_src", None):
-            messagebox.showinfo(TITLE, "Сначала выберите видео — появится кадр для выбора точки.")
+            messagebox.showinfo(TITLE, i18n.translate(
+                "Сначала выберите видео — появится кадр для выбора точки."))
             return
         if not getattr(self, "_wb_pick_mode", False) and getattr(self, "_pick_mode", False):
             self._pick_mode = False
@@ -5085,6 +5196,25 @@ class App(AudioPanelMixin, VideoPanelMixin):
                 if scan_label != vcore.SCANS[0] and "GPU" in options["encoder"]:
                     plan_line += " (CPU x264: NVENC не умеет)"
         try:
+            fps_target = vcore.parse_fps(options.get("fps"), options.get("fps_custom"))
+            fps_error = ""
+        except ValueError as exc:
+            fps_target, fps_error = None, str(exc)
+        if not copy_possible:
+            if fps_error:
+                plan_line += " · " + fps_error
+            elif (fps_target is not None
+                  and vcore.fps_changed(info.get("fps") or 0, fps_target)):
+                source_fps = float(info.get("fps") or 0.0)
+                fps_mode = vcore.fps_description(
+                    source_fps or 25.0, fps_target,
+                    options.get("fps_method") or vcore.FPS_METHOD_DEFAULT)
+                source_text = vcore.fps_text(source_fps) if source_fps > 0 else "?"
+                plan_line += (f" · Частота кадров: {source_text} → "
+                              f"{vcore.fps_text(fps_target)} к/с ({fps_mode})")
+                if scan_label != vcore.SCANS[0]:
+                    plan_line += " — нужна прогрессивная развёртка"
+        try:
             plan_line += f" · Файл: {vcore.preview_name(src, options)}"
         except Exception:                              # noqa: BLE001
             pass
@@ -5233,7 +5363,8 @@ class App(AudioPanelMixin, VideoPanelMixin):
         self.btn_remove.configure(state="disabled")
         self._update_tabs()
         if self.files:
-            self.status.configure(text=f"Файлов в очереди: {len(self.files)}")
+            self.status.configure(
+                text=i18n.translate(f"Файлов в очереди: {len(self.files)}"))
             last = self.tree.get_children()[-1]
             self._selected_by_mode[self.mode] = Path(last)
             self._refresh_queue_view(self.mode)
@@ -5367,7 +5498,8 @@ class App(AudioPanelMixin, VideoPanelMixin):
                           (1000, "1к"), (2000, "2к"), (5000, "5к"), (10000, "10к")):
             x = int(math.log(f0 / 20.0) / math.log(20000.0 / 20.0) * (w - 1))
             c.create_line(x, 0, x, plot_h, fill=BORDER)
-            c.create_text(x + 2, h - 7, text=label, anchor="w", fill=MUTED, font=("Segoe UI", 7))
+            c.create_text(x + 2, h - 7, text=i18n.translate(label), anchor="w",
+                          fill=MUTED, font=("Segoe UI", 7))
 
         for mark in (0, -20, -40, -60):
             y = int((-mark) / 70.0 * plot_h)
@@ -5383,9 +5515,9 @@ class App(AudioPanelMixin, VideoPanelMixin):
         label_x = 46
         for color, text in ((BLUE, "исходник"), (GREEN, "план"), (ORANGE, "результат")):
             c.create_line(label_x, 11, label_x + 14, 11, fill=color, width=3)
-            c.create_text(label_x + 19, 11, text=text, anchor="w", fill=MUTED,
+            c.create_text(label_x + 19, 11, text=i18n.translate(text), anchor="w", fill=MUTED,
                           font=("Segoe UI", 7))
-            label_x += 19 + 6 * len(text) + 16
+            label_x += 19 + 6 * len(i18n.translate(text)) + 16
         self._set_analysis_text(self._analysis_summary(data))
 
     def _redraw_analysis(self, _event=None) -> None:
@@ -5400,35 +5532,38 @@ class App(AudioPanelMixin, VideoPanelMixin):
     def _analysis_summary(self, d: dict) -> str:
         """Две строки: первая — параметры файла, вторая — что будет сделано."""
         first = (
-            f"{d['lufs']:+.1f} LUFS · речь {d['speech_db']:.0f} дБ · "
-            f"фон {d['noise_floor_db']:.0f} дБ · низ {d['rumble_pct']:.1f}% · "
-            f"0,5–3 кГц {d['mid_pct']:.1f}% · 3–6 кГц {d['presence_pct']:.1f}%")
+            f"{d['lufs']:+.1f} LUFS · {i18n.translate('речь')} {d['speech_db']:.0f} дБ · "
+            f"{i18n.translate('фон')} {d['noise_floor_db']:.0f} дБ · "
+            f"{i18n.translate('низ')} {d['rumble_pct']:.1f}% · "
+            f"{i18n.translate('0,5–3 кГц')} {d['mid_pct']:.1f}% · "
+            f"{i18n.translate('3–6 кГц')} {d['presence_pct']:.1f}%")
+        first = i18n.translate(first)
         todo = []
         if self.var_denoise.get():
-            todo.append("шумодав")
+            todo.append(i18n.translate("шумодав"))
         if self.var_deess.get():
-            todo.append("де-эссер")
+            todo.append(i18n.translate("де-эссер"))
         if self.var_parasites.get():
-            todo.append("вдохи")
+            todo.append(i18n.translate("вдохи"))
         if d["rumble_pct"] > 6:
-            todo.append("срез гула")
+            todo.append(i18n.translate("срез гула"))
         if d["sibilance_pct"] > 4:
-            todo.append("де-эссер")
+            todo.append(i18n.translate("де-эссер"))
         if d["speech_db"] - d["noise_floor_db"] < 30:
-            todo.append("шумодав сильнее")
+            todo.append(i18n.translate("шумодав сильнее"))
         if self.var_stereo.get():
-            todo.append("стерео")
+            todo.append(i18n.translate("стерео"))
         if self.var_peaknorm.get():
-            todo.append("норма −1 дБ")
+            todo.append(i18n.translate("норма −1 дБ"))
         else:
-            todo.append("без нормализации")
+            todo.append(i18n.translate("без нормализации"))
         volume = self._volume_db()
         if abs(volume) >= 0.05:
-            todo.append(f"громк. {volume:+.1f} дБ")
+            todo.append(i18n.translate(f"громк. {volume:+.1f} дБ"))
         bands_active = sum(1 for value in self.eq.get_values() if abs(value) >= 0.05)
         if bands_active:
-            todo.append(f"экв. {bands_active} полос")
-        second = "Сделаю: " + " · ".join(todo)
+            todo.append(i18n.translate(f"экв. {bands_active} полос"))
+        second = i18n.translate("Сделаю:") + " " + " · ".join(todo)
         return first + "\n" + second
 
     def _set_analysis_text(self, text: str) -> None:
@@ -5454,7 +5589,7 @@ class App(AudioPanelMixin, VideoPanelMixin):
         self._redraw_analysis()
 
     def _apply_eq_preset(self) -> None:
-        gains = core.EQ_PRESETS.get(self.var_eqpreset.get())
+        gains = core.EQ_PRESETS.get(self._canon(self.var_eqpreset.get()))
         if gains:
             self._set_eq(list(gains))
 
@@ -5465,9 +5600,10 @@ class App(AudioPanelMixin, VideoPanelMixin):
     def _on_eq_change(self) -> None:
         values = self.eq.get_values()
         active = any(abs(value) >= 0.05 for value in values)
-        if active and self.var_eqpreset.get() not in core.EQ_PRESETS:
+        if active and self._canon(self.var_eqpreset.get()) not in core.EQ_PRESETS:
             self.eq_hint.configure(text="")
-        self.eq_hint.configure(text="свои настройки" if active else "")
+        self.eq_hint.configure(
+            text=i18n.translate("свои настройки") if active else "")
 
     def _on_deess(self) -> None:
         value = int(self.slider_deess.get())
@@ -5516,12 +5652,15 @@ class App(AudioPanelMixin, VideoPanelMixin):
             duration = float(core.probe(path).get("duration") or 0)
             self._rows[path] = (path.name, human_duration(duration), "готово")
             if kind == self.mode:
-                self.tree.insert("", "end", iid=str(path), values=self._rows[path])
+                row = self._rows[path]
+                self.tree.insert("", "end", iid=str(path),
+                                 values=(row[0], row[1], i18n.translate(row[2])))
         except (tk.TclError, OSError, ValueError):
             self._update_tabs()
             return
         if kind == self.mode:
-            self.status.configure(text=f"Файлов в очереди: {len(self.files)}")
+            self.status.configure(
+                text=i18n.translate(f"Файлов в очереди: {len(self.files)}"))
         self._update_tabs()
 
     def _result_for(self, src: Path) -> Path | None:
@@ -5529,7 +5668,7 @@ class App(AudioPanelMixin, VideoPanelMixin):
         if (self.last_result is not None and self.last_result.exists()
                 and self.last_result.stem.startswith(src.stem + " (")):
             return self.last_result
-        ext, _ = core.FORMATS.get(FORMATS.get(self.var_format.get()),
+        ext, _ = core.FORMATS.get(FORMATS.get(self._canon(self.var_format.get())),
                                   core.FORMATS["wav24"])
         best: Path | None = None
         number = 1
@@ -5626,7 +5765,7 @@ class App(AudioPanelMixin, VideoPanelMixin):
         self.spec_canvas.delete("all")
         self.spec_canvas.create_image(0, 0, anchor="nw", image=self._spec_photo)
         self._spec_time_labels(width, height, duration)
-        self.spec_hint.configure(text=label)
+        self.spec_hint.configure(text=i18n.translate(label))
 
     def _spec_time_labels(self, width: int, height: int, duration: float) -> None:
         """Деления и подписи времени под спектрограммой: 0:00 … конец файла."""
@@ -5713,7 +5852,7 @@ class App(AudioPanelMixin, VideoPanelMixin):
             "volume": self._volume_db(),
             "eq_bands": self.eq.get_values(),
             "strength": STRENGTHS[self.var_strength.get()],
-            "format": FORMATS[self.var_format.get()],
+            "format": FORMATS[self._canon(self.var_format.get())],
             "denoise": self.var_denoise.get(),
             "deess": self.var_deess.get(),
             "deess_amount": int(self.slider_deess.get()),
@@ -5736,9 +5875,10 @@ class App(AudioPanelMixin, VideoPanelMixin):
                 "peak_norm": bool(self.var_peaknorm.get()),
                 "volume": int(self.slider_volume.get()),
                 "eq_bands": self.eq.get_values(),
-                "eq_preset": self.var_eqpreset.get(),
+                "eq_preset": self._canon(self.var_eqpreset.get()),
                 "strength": self.var_strength.get(),
-                "format": self.var_format.get(), "denoise": self.var_denoise.get(),
+                "format": self._canon(self.var_format.get()),
+                "denoise": self.var_denoise.get(),
                 "deess": self.var_deess.get(),
                 "deess_amount": int(self.slider_deess.get()),
                 "eq": self.var_eq.get(), "parasites": self.var_parasites.get(),
@@ -5755,9 +5895,12 @@ class App(AudioPanelMixin, VideoPanelMixin):
                     "size": self.var_vsize.get(),
                     "encoder": self._canon(self.var_encoder.get()),
                     "resolution": self._canon(self.var_resolution.get()),
-                    "scan": self.var_vscan.get(),
+                    "scan": self._canon(self.var_vscan.get()),
+                    "fps": self._canon(self.var_fps.get()),
+                    "fps_custom": str(self.var_fps_custom.get()).strip(),
+                    "fps_method": self.var_fps_method.get(),
                     "format": self.var_vformat.get(),
-                    "bitrate": self.var_vbitrate.get(),
+                    "bitrate": self._canon(str(self.var_vbitrate.get())),
                     "passes": self._vpasses_last,
                     "audio_format": self.var_audio_format.get(),
                     "audio_bitrate": (
@@ -5766,7 +5909,7 @@ class App(AudioPanelMixin, VideoPanelMixin):
                         if self.var_audio_bitrate.get() in ("Без сжатия", "Lossless")
                         else self.var_audio_bitrate.get()),
                     "audio_rate": self.var_audio_rate.get(),
-                    "audio_channels": self.var_audio_channels.get(),
+                    "audio_channels": self._canon(self.var_audio_channels.get()),
                     "chroma": bool(self.var_chroma.get()),
                     "dynamic_mask": bool(self.var_dmask.get()),
                     "static_mask": bool(self.var_smask.get()),
@@ -5877,8 +6020,16 @@ class App(AudioPanelMixin, VideoPanelMixin):
                 self.var_encoder.set(video["encoder"])
             if video.get("resolution") in vcore.RESOLUTIONS:
                 self.var_resolution.set(video["resolution"])
-            if video.get("scan") in vcore.SCANS:
-                self.var_vscan.set(video["scan"])
+            saved_scan = self._canon(str(video.get("scan")))
+            if saved_scan in vcore.SCANS:
+                self.var_vscan.set(saved_scan)
+            saved_fps = self._canon(str(video.get("fps", vcore.FPS_SOURCE)))
+            if saved_fps in vcore.FPS_CHOICES:
+                self.var_fps.set(saved_fps)
+            if video.get("fps_custom") is not None:
+                self.var_fps_custom.set(str(video.get("fps_custom")))
+            if video.get("fps_method") in vcore.FPS_METHODS:
+                self.var_fps_method.set(video["fps_method"])
             if video.get("format") in vcore.CONTAINERS:
                 self.var_vformat.set(video["format"])
             if video.get("bitrate"):
@@ -5895,8 +6046,9 @@ class App(AudioPanelMixin, VideoPanelMixin):
                 self.var_audio_bitrate.set(str(video["audio_bitrate"]))
             if video.get("audio_rate"):
                 self.var_audio_rate.set(str(video["audio_rate"]))
-            if video.get("audio_channels") in ("Стерео", "Моно", "Stereo", "Mono"):
-                self.var_audio_channels.set(video["audio_channels"])
+            saved_channels = self._canon(str(video.get("audio_channels")))
+            if saved_channels in ("Стерео", "Моно"):
+                self.var_audio_channels.set(saved_channels)
             for key, slider in (video.get("enhance") or {}).items():
                 if key in self.slider_widgets:
                     self.slider_widgets[key].set(int(slider))
@@ -6272,17 +6424,20 @@ class App(AudioPanelMixin, VideoPanelMixin):
                             self.eq.stop_animation()
                             self.eq.set_levels(levels)
                             self.eq_hint.configure(
-                                text="после обработки" if role == "result" else "до обработки")
+                                text=i18n.translate(
+                                    "после обработки" if role == "result" else "до обработки"))
                     if getattr(self, "mode", "") == "audio":
                         self.status.configure(
-                            text=(f"Готово: {src.name} — оранжевая кривая, как стало" if role == "result"
-                                  else f"Анализ готов: {src.name}"))
+                            text=i18n.translate(
+                                f"Готово: {src.name} — оранжевая кривая, как стало"
+                                if role == "result" else f"Анализ готов: {src.name}"))
                     else:
                         self._refresh_work_indicator()
                     if data:
                         self.draw_spectrogram(src, "вход")
                     elif getattr(self, "mode", "") == "audio":
-                        self.status.configure(text=f"Не удалось разобрать: {src.name}")
+                        self.status.configure(
+                            text=i18n.translate(f"Не удалось разобрать: {src.name}"))
                 elif kind == "done":
                     src, rep, file_kind = payload
                     if file_kind == "video":
@@ -6293,7 +6448,7 @@ class App(AudioPanelMixin, VideoPanelMixin):
                         row_name, row_dur, _ = self._rows[src]
                         self._rows[src] = (row_name, row_dur, "готово")
                     try:
-                        self.tree.set(str(src), "status", "готово")
+                        self.tree.set(str(src), "status", i18n.translate("готово"))
                     except tk.TclError:
                         pass                    # строки нет (файл не прошёл проверку при добавлении)
                     self._add_result(rep["result"])
@@ -6369,7 +6524,7 @@ class App(AudioPanelMixin, VideoPanelMixin):
                         row_name, row_dur, _ = self._rows[src]
                         self._rows[src] = (row_name, row_dur, "ошибка")
                     try:
-                        self.tree.set(str(src), "status", "ошибка")
+                        self.tree.set(str(src), "status", i18n.translate("ошибка"))
                     except tk.TclError:
                         pass
                     self.log_line(f"    ОШИБКА {src.name}: {msg}")
@@ -6417,15 +6572,18 @@ class App(AudioPanelMixin, VideoPanelMixin):
                     total = getattr(self, "_job_total", 0)
                     if errors:
                         self.status.configure(
-                            text=f"Готово с ошибками: {errors} из {total} — подробности в журнале")
+                            text=i18n.translate(
+                                f"Готово с ошибками: {errors} из {total} — подробности в журнале"))
                     elif getattr(self, "mode", "") == "video":
                         self.status.configure(
-                            text=("Готово. Звук лежит рядом с исходником."
-                                  if getattr(self, "_last_was_audio", False)
-                                  else "Готово. Видео лежит рядом с исходником."))
+                            text=i18n.translate(
+                                "Готово. Звук лежит рядом с исходником."
+                                if getattr(self, "_last_was_audio", False)
+                                else "Готово. Видео лежит рядом с исходником."))
                     else:
-                        self.status.configure(text="Готово. Результат лежит рядом с исходником, "
-                                                   "строю кривую результата…")
+                        self.status.configure(text=i18n.translate(
+                            "Готово. Результат лежит рядом с исходником, "
+                            "строю кривую результата…"))
                         if self.last_result:
                             self._start_analysis(self.last_result, role="result")
         except queue.Empty:
@@ -6550,11 +6708,19 @@ class CodecsWindow(tk.Toplevel):
         self.tree.delete(*self.tree.get_children())
         for name, ok, ver, why in codecs_kr.inventory():
             self.tree.insert("", "end", text=i18n.translate(name),
-                             values=("✓" if ok else "✗", ver, i18n.translate(why)),
+                             values=("✓" if ok else "✗", i18n.translate(str(ver)),
+                                     i18n.translate(why)),
                              tags=() if ok else ("no",))
         busy = self.worker is not None and self.worker.is_alive()
         has = codecs_kr.active_ffmpeg() or codecs_kr.has_leftovers()
         self.btn_back.configure(state="normal" if has and not busy else "disabled")
+
+    def retranslate(self) -> None:
+        self.title(i18n.translate("Кодеки — KeyFlows"))
+        for column, text in (("#0", "Компонент"), ("state", "Есть"),
+                             ("ver", "Версия"), ("why", "Для чего")):
+            self.tree.heading(column, text=i18n.translate(text))
+        self.fill()
 
     def _run(self, label: str, job) -> None:
         """Долгая операция — в отдельном потоке, окно продолжает работать."""
@@ -6683,7 +6849,7 @@ KeyFlows обрабатывает звук и видео: из «как запи
 модели Topaz Video (устанавливаются отдельно) и бесплатные Real-ESRGAN,
 которые скачиваются в «Кодеках». Кнопка «Скачать видео…» открывает
 загрузчик с сайтов YouTube, Rutube, VK Video, Facebook, X (Twitter),
-Reddit и TikTok; это отдельное окно и отдельная задача.
+Reddit, TikTok и Instagram; это отдельное окно и отдельная задача.
 
 Между «Видео» и «Улучшением» видео можно передавать. На «Видео» под списком
 есть кнопка «В “Улучшение” →» для выбранного файла или готового результата,
@@ -6883,6 +7049,16 @@ Ctrl+Z — убрать последний вырез, Esc — снять мар
   720p или 480p. Выбранная высота — цель: если она больше или меньше
   исходника, кадр масштабируется Lanczos. 4K и 2K тяжелее для процессора
   и кодека; увеличение не добавляет деталей, но сохраняет выбранный размер;
+• «Частота кадров» — как в исходнике (по умолчанию), 24, 25, 30, 50, 60 к/с
+  или своё число от 1 до 240 («Своя…»). Длительность и звук не меняются:
+  скорость ролика та же, кадров становится больше или меньше. «Повторы
+  кадров» — быстро, но новых положений движения не появляется. «Интерполяция
+  движения» — плавнее, но в разы медленнее и может ошибаться на тексте,
+  мелких деталях и перекрытиях; применяется только при повышении частоты.
+  При понижении частоты лишние кадры отбрасываются. Выбор частоты отключает
+  копирование потоков. С маской частота меняется после наложения маски;
+  нужна прогрессивная развёртка. Если частота совпадает с исходной, всё
+  работает как раньше;
 • «Формат результата», «Битрейт, кбит/с» и «Размер, МБ»: режимы размера и
   ручного битрейта взаимоисключающие. Введено число в поле битрейта — поле
   размера показывает «Авто» и не используется: один проход с заданным
@@ -7300,7 +7476,7 @@ YouTube», «Мягкий плёночный», «Ретро-плёнка», «�
 В верхней строке справа, между «Кодеки…» и «Справка», есть кнопка
 «Скачать видео…». Она открывает отдельное окно; звук, видео и улучшайзер
 менять не нужно. Окно умеет скачивать публичные ролики YouTube, Rutube,
-VK Video, Facebook, X (Twitter), Reddit и TikTok через открытый
+VK Video, Facebook, X (Twitter), Reddit, TikTok и Instagram через открытый
 yt-dlp. Reddit часто требует авторизацию — для него понадобится свой
 cookies.txt. «Одноклассники» из списка убраны. Вставьте полную ссылку http или https в поле «Ссылка на видео»:
 работает обычное Ctrl+V, когда курсор в поле, и даже когда фокус на кнопке
@@ -7350,6 +7526,12 @@ High с yuv420p и AAC. Иначе на Windows плеер может показ
 однако TikTok может ограничивать загрузку по IP или требовать cookies;
 если сервер отвечает «IP address is blocked», это ограничение TikTok, а не
 ошибка ввода ссылки. Тем не менее TikTok может быть доступен с вашей сети.
+Instagram тоже добавлен в список: поддерживаются публичные посты, ролики и
+Reels (ссылки instagram.com/p/…, /reel/…, /tv/…). Instagram часто требует
+входа даже для публичных роликов; выберите браузер, где вы вошли в Instagram,
+или укажите cookies.txt. Закрытые аккаунты и Stories без ваших cookies
+недоступны. Если Instagram отвечает, что нужно войти, обратите внимание на
+подсказку в окне загрузчика.
 «Одноклассники» по решению пользователя из списка источников убраны;
 ссылки ok.ru/clip/ по-прежнему получают понятное объяснение о
 неподдерживаемом формате.
@@ -7367,8 +7549,9 @@ High с yuv420p и AAC. Иначе на Windows плеер может показ
 два способа использовать ваши собственные cookies.
 
 Способ 1 — войти через браузер. В поле «Войти через браузер, где вы уже
-вошли в YouTube» выберите установленный Chrome, Edge, Firefox, Opera,
-Brave, Vivaldi или Chromium. Войдите в YouTube в этом браузере заранее.
+вошли в нужный сайт» выберите установленный Chrome, Edge, Firefox, Opera,
+Brave, Vivaldi или Chromium. Войдите на нужный сайт (YouTube, Instagram и др.)
+в этом браузере заранее.
 Cookies из выбранного браузера читаются локально только при нажатии
 «Скачать» и передаются только сайту этого видео; KeyFlows их не показывает
 и не сохраняет в настройках — запоминается лишь название браузера. Профиль
@@ -7382,7 +7565,8 @@ yt-dlp выбирает сам (самый свежий). Если браузе�
 1. Установите в Chrome расширение «Get cookies.txt LOCALLY» со страницы:
    https://chromewebstore.google.com/detail/get-cookiestxt-locally/cclelndahbckbenkjhflpdbgdldlbecc
    Расширение отдельное, в KeyFlows не входит.
-2. Откройте youtube.com под своим аккаунтом и обновите страницу.
+2. Откройте нужный сайт (например, youtube.com или instagram.com) под своим
+   аккаунтом и обновите страницу.
 3. Нажмите значок пазла «Расширения» справа вверху и выберите
    «Get cookies.txt LOCALLY».
 4. Экспортируйте в формате Netscape cookies.txt, не JSON. Chrome обычно
@@ -7472,6 +7656,8 @@ VIDEO
 
 Choose an editing preset, a size target, conversion or audio extraction. A selected height can enlarge or reduce a video. Choose Same as source to keep its height. Set the two markers to edit a range. Use Color grading for corrections and scopes. Draw a separate static mask for each source before processing a batch.
 
+Frame rate can stay as the source (default), or be set to 24, 25, 30, 50, 60 fps or a custom value from 1 to 240. Duration and audio do not change. Frame duplication is fast; motion interpolation is smoother but much slower and may show artifacts. Interpolation applies only when raising the frame rate. Changing the rate turns off stream copy. With a mask, the rate changes after the mask is applied. Progressive scan is required.
+
 Check the audio language before exporting. Editing and extraction use the default audio track, or the first if none is marked. MP4 text subtitles (mov_text) are retained on uncut MP4/MOV exports. Cuts drop subtitles. Check the output, especially with multiple tracks.
 
 ENHANCE
@@ -7480,7 +7666,7 @@ Use Ctrl+Shift+E on the Video tab to send the selection to Enhance. Use Ctrl+Shi
 
 DOWNLOAD VIDEO
 
-Paste a single public video URL, choose a quality limit and a folder, then click Download. Use only content you have permission to download. Do not share sign-in files.
+Paste a single public video URL, choose a quality limit and a folder, then click Download. YouTube, Rutube, VK Video, Facebook, X (Twitter), Reddit, TikTok and Instagram are supported. Instagram posts, Reels and videos may require sign-in even when public; choose a signed-in browser or cookies.txt if asked. Use only content you have permission to download. Do not share sign-in files.
 
 UPDATES
 
@@ -7569,6 +7755,8 @@ class HelpWindow(tk.Toplevel):
 
     def retranslate(self):
         self.title(i18n.translate("Справка — KeyFlows"))
+        for lbl, label in self._qr_labels:
+            lbl.configure(text=i18n.translate(label))
         self.text.configure(state="normal")
         self.text.delete("1.0", "end")
         self._insert_help()
@@ -7638,10 +7826,10 @@ class HelpWindow(tk.Toplevel):
             self._qr_images.append(photo)
             block = tk.Frame(box, bg=PANEL2)
             block.pack(side="left", padx=(0, 12))
-            lbl = tk.Label(block, text=label, bg=PANEL2, fg=ACCENT,
+            lbl = tk.Label(block, text=i18n.translate(label), bg=PANEL2, fg=ACCENT,
                            font=("Segoe UI", 9, "bold"))
             lbl.pack()
-            self._qr_labels.append(lbl)
+            self._qr_labels.append((lbl, label))
             tk.Label(block, image=photo, bg=PANEL2, bd=0).pack(pady=(2, 0))
 
     # --- анимация ------------------------------------------------------------
@@ -7728,6 +7916,11 @@ if __name__ == "__main__":
                 ok = False
         except Exception as exc:                       # noqa: BLE001
             text += f"\nразрешения: ОШИБКА ({exc})"
+            ok = False
+        try:
+            text += "\n" + vcore.selftest_fps()
+        except Exception as exc:                       # noqa: BLE001
+            text += f"\nчастота кадров: ОШИБКА ({exc})"
             ok = False
         try:
             text += "\n" + vcore.selftest_cut()

@@ -2508,18 +2508,20 @@ class EnhancerBatchWindow(tk.Toplevel):
         self.resizable(True, True)
         self.minsize(930, 560)
         page.app._place_centered(self, 1180, 700)
-        self.title("Пакетная очередь улучшения — KeyFlows")
+        self.title(page._t("Пакетная очередь улучшения — KeyFlows",
+                           "Enhancement batch queue — KeyFlows"))
         self.body, self.footer = page.app._dialog_shell(
             self, page._t("Пакетная очередь улучшения", "Enhancement batch queue"), self.close)
         self.lbl_summary = tk.Label(self.body, text="", bg=PANEL, fg=TEXT,
                                     font=("Segoe UI", 10, "bold"), justify="left", anchor="w")
         self.lbl_summary.pack(fill="x")
-        tk.Label(self.body, text=page._t(
+        self.lbl_intro = tk.Label(self.body, text=page._t(
             "Файлы обрабатываются последовательно на одной видеокарте. Модель и «Цвет и свет» одинаковы для всей очереди. "
             "Остановка сохраняет уже готовый фрагмент текущего файла. Каждый файл здесь рендерится целиком.",
             "Files run sequentially on one GPU. The model and colour settings are shared. Stopping saves the completed fragment of the current file. Each file here renders in full."),
             bg=PANEL, fg=MUTED, font=("Segoe UI", 9), justify="left", anchor="w",
-            wraplength=1120).pack(fill="x", pady=(3, 8))
+            wraplength=1120)
+        self.lbl_intro.pack(fill="x", pady=(3, 8))
         table = tk.Frame(self.body, bg=PANEL)
         self.tree = ttk.Treeview(table, columns=("dur", "status", "result"),
                                  show="tree headings", height=11, selectmode="extended")
@@ -2570,18 +2572,47 @@ class EnhancerBatchWindow(tk.Toplevel):
             btn.master.pack(side="left", padx=(0, 7))
         self.refresh()
 
+    def retranslate(self) -> None:
+        p = self.page
+        self.title(p._t("Пакетная очередь улучшения — KeyFlows",
+                        "Enhancement batch queue — KeyFlows"))
+        self.lbl_intro.configure(text=p._t(
+            "Файлы обрабатываются последовательно на одной видеокарте. Модель и «Цвет и свет» одинаковы для всей очереди. "
+            "Остановка сохраняет уже готовый фрагмент текущего файла. Каждый файл здесь рендерится целиком.",
+            "Files run sequentially on one GPU. The model and colour settings are shared. Stopping saves the completed fragment of the current file. Each file here renders in full."))
+        for column, ru, en in (("#0", "Файл", "File"), ("dur", "Длина", "Length"),
+                               ("status", "Статус", "Status"),
+                               ("result", "Результат / причина", "Result / reason")):
+            self.tree.heading(column, text=p._t(ru, en))
+        for button, ru, en in (
+                (self.btn_stop, "Остановить и сохранить", "Stop and save"),
+                (self.btn_discard, "Отменить без сохранения", "Discard"),
+                (self.btn_after, "После текущего", "After current"),
+                (self.btn_add, "Добавить видео…", "Add videos…"),
+                (self.btn_remove, "Убрать выбранные", "Remove selected"),
+                (self.btn_retry, "Повторить неготовые", "Retry unfinished"),
+                (self.btn_clear, "Убрать готовые", "Clear finished"),
+                (self.btn_start, "Старт очереди", "Start queue")):
+            button.configure(text=p._t(ru, en))
+        self.refresh()
+
     def _active_summary(self) -> str:
         p = self.page
         model = p._active_model()
         if getattr(model, "backend", "") == "free":
-            model_title = model.title_ru
-            kind = "бесплатная открытая · без Topaz"
+            model_title = model.title(getattr(self.app, "lang", "ru"))
+            kind = p._t("бесплатная открытая · без Topaz",
+                        "free open model · no Topaz")
         else:
             model_title = uc.model_title(model, getattr(self.app, "lang", "ru"))
             kind = "Topaz Video"
         active_colors = cgrade.has_grading(p.color_params, p.wb_gains, p.studio_grade)
-        color_text = "свои настройки «Цвет и свет»" if active_colors else "цвет нейтральный"
-        return f"Модель: {model_title}  ·  {kind}  ·  {color_text}  ·  каждый файл целиком"
+        color_text = (p._t("свои настройки «Цвет и свет»",
+                           "custom Color and light settings")
+                      if active_colors else p._t("цвет нейтральный", "neutral color"))
+        return (p._t("Модель: ", "Model: ")
+                + f"{model_title}  ·  {kind}  ·  {color_text}  ·  "
+                + p._t("каждый файл целиком", "each file in full"))
 
     def refresh(self, summary: str | None = None) -> None:
         if not self.winfo_exists():
@@ -2589,16 +2620,26 @@ class EnhancerBatchWindow(tk.Toplevel):
         p = self.page
         if p.batch_running and p.batch_settings is not None:
             model = p.batch_settings["model"]
-            title = model.title_ru if getattr(model, "backend", "") == "free" else uc.model_title(model, getattr(self.app, "lang", "ru"))
-            self.lbl_summary.configure(text=f"Идёт очередь · модель: {title} · каждый файл целиком")
+            title = (model.title(getattr(self.app, "lang", "ru"))
+                     if getattr(model, "backend", "") == "free"
+                     else uc.model_title(model, getattr(self.app, "lang", "ru")))
+            self.lbl_summary.configure(text=p._t(
+                f"Идёт очередь · модель: {title} · каждый файл целиком",
+                f"Queue running · model: {title} · each file in full"))
         else:
             self.lbl_summary.configure(text=self._active_summary())
         selected_ids = set(self.tree.selection())
         self.tree.delete(*self.tree.get_children())
-        labels = {"ожидает": "○ ожидает", "улучшается": "● улучшается", "готово": "✓ готово",
-                  "фрагмент": "✓ фрагмент сохранён", "ошибка": "✗ ошибка",
-                  "не читается": "✗ не читается", "остановлено": "■ остановлено, не начато",
-                  "отменено": "■ отменено без файла"}
+        labels = {
+            "ожидает": p._t("○ ожидает", "○ waiting"),
+            "улучшается": p._t("● улучшается", "● enhancing"),
+            "готово": p._t("✓ готово", "✓ done"),
+            "фрагмент": p._t("✓ фрагмент сохранён", "✓ fragment saved"),
+            "ошибка": p._t("✗ ошибка", "✗ error"),
+            "не читается": p._t("✗ не читается", "✗ unreadable"),
+            "остановлено": p._t("■ остановлено, не начато", "■ stopped, not started"),
+            "отменено": p._t("■ отменено без файла", "■ cancelled, no file"),
+        }
         for i, it in enumerate(p.batch_items):
             status = it["status"]
             if status in ("готово", "фрагмент"):

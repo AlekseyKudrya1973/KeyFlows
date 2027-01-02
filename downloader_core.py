@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""Загрузчик видео с YouTube, Rutube, VK Video и Facebook через yt-dlp.
+"""Загрузчик видео с YouTube, Rutube, VK Video, Facebook, X, Reddit, TikTok
+и Instagram через yt-dlp.
 
 yt-dlp и официальный yt-dlp-ejs поставляются отдельными wheel-архивами в
 каталоге vendor и импортируются прямо из них. Для YouTube-задач подписи
@@ -34,7 +35,8 @@ QUALITIES: tuple[tuple[str, int | None], ...] = (
     ("Оригинал — как у источника (размер и ориентация)", None),
 )
 LEGACY_QUALITY_LABELS = {"Лучшее доступное — без ограничения": None}
-SUPPORTED_NAMES = "YouTube · Rutube · VK Video · Facebook · X (Twitter) · Reddit · TikTok"
+SUPPORTED_NAMES = ("YouTube · Rutube · VK Video · Facebook · X (Twitter) · "
+                   "Reddit · TikTok · Instagram")
 BROWSER_NONE = "Не использовать"
 # Подпись в окне → (имя браузера для yt-dlp, возможные пути к программе).
 BROWSER_COOKIES: dict[str, tuple[str, tuple[str, ...]]] = {
@@ -219,7 +221,8 @@ def _clean_error(exc: BaseException) -> str:
                                 "age-restricted", "age restricted", "confirm you’re not a bot",
                                 "confirm you're not a bot", "not a robot")):
         text += ("\nПодсказка: это проверка входа или «вы не бот», а не обязательно приватность. "
-                 "Выберите браузер, где вы вошли в YouTube, в поле «Войти через браузер» "
+                 "Выберите браузер, где вы вошли в нужный сайт (YouTube, Instagram и др.), "
+                 "в поле «Войти через браузер» "
                  "или укажите cookies.txt кнопкой «Выбрать…». Можно закрыть браузер и повторить. "
                  "Права менеджера канала не отменяют проверку; платный доступ и DRM KeyFlows не обходит.")
     elif "unsupported url" in low:
@@ -603,7 +606,8 @@ def selftest() -> str:
             node_info = "ошибка: " + str(exc)
     from yt_dlp.extractor import gen_extractor_classes
     keys = {e.ie_key() for e in gen_extractor_classes()}
-    need = ("Youtube", "Rutube", "VK", "Facebook", "Twitter", "Reddit", "TikTok")
+    need = ("Youtube", "Rutube", "VK", "Facebook", "Twitter", "Reddit",
+            "TikTok", "Instagram")
     missing = [k for k in need if k not in keys]
     if missing:
         raise RuntimeError("нет экстракторов: " + ", ".join(missing))
@@ -611,5 +615,5 @@ def selftest() -> str:
             "cookiesfrombrowser": ("chrome",)}:
         raise RuntimeError("не настроен вход через cookies браузера")
     return (f"Загрузчик: yt-dlp {version}, yt-dlp-ejs {ejs}, Node.js {node_info}; "
-            f"YouTube/Rutube/VK/Facebook/X (Twitter)/Reddit/TikTok на месте; "
+            f"YouTube/Rutube/VK/Facebook/X (Twitter)/Reddit/TikTok/Instagram на месте; "
             f"по умолчанию 1080p, доступны 1440p и 2160p; ок")
